@@ -2,11 +2,10 @@ name: ci
 on: [push, pull_request]
 
 jobs:
+  # macOS (NEON path) is tested locally on Apple Silicon; GitHub's macOS ARM
+  # runners are often unavailable, which would fail CI for reasons unrelated to the code.
   test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

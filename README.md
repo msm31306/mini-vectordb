@@ -13,7 +13,7 @@ Measured on an Apple M3 MacBook Air (fanless, 24 GB), one thread per library, M=
 - **Durable storage:** a write-ahead log with CRC32 checksums and group commit, atomic snapshots, and crash recovery that drops a torn last record.
 - **Metadata filters** through an inverted index. Search switches between filtered graph search and brute force depending on how selective the filter is.
 - **REST API** (FastAPI): collections, upsert, search, delete, get, snapshot, compact.
-- **Tests:** 42 pytest tests, including a real `kill -9` crash test. A C++ stress test runs clean under ThreadSanitizer and AddressSanitizer/UBSan. CI on Linux and macOS, plus a Docker build and smoke test.
+- **Tests:** 42 pytest tests, including a real `kill -9` crash test. A C++ stress test runs clean under ThreadSanitizer and AddressSanitizer/UBSan. CI on Linux (tests, sanitizers, Docker build and smoke test); the NEON path is tested locally on Apple Silicon.
 
 New to vector search? Read [docs/EXPLAINED.md](docs/EXPLAINED.md) (plain-language explanation plus interview questions).
 
