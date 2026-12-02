@@ -1,0 +1,55 @@
+sift-128-euclidean: n=1000000 d=128 queries=10000 metric=l2 machine=arm64
+mini-vectordb build 240.6s, 662 B/vector
+faiss build 275.2s, 656 B/vector
+hnswlib build 457.2s, 661 B/vector
+mini-vectordb exact          recall=1.000 qps=      88
+faiss exact                  recall=1.000 qps=      95
+mini-vectordb                        ef=  10 recall=0.7104 qps=   42599
+mini-vectordb (scalar, no prefetch)  ef=  10 recall=0.7104 qps=   20277
+faiss                                ef=  10 recall=0.7157 qps=   36842
+hnswlib                              ef=  10 recall=0.7107 qps=   19394
+mini-vectordb                        ef=  16 recall=0.8021 qps=   30955
+mini-vectordb (scalar, no prefetch)  ef=  16 recall=0.8021 qps=   15401
+faiss                                ef=  16 recall=0.8076 qps=   25946
+hnswlib                              ef=  16 recall=0.8018 qps=   14609
+mini-vectordb                        ef=  24 recall=0.8663 qps=   23725
+mini-vectordb (scalar, no prefetch)  ef=  24 recall=0.8663 qps=   11817
+faiss                                ef=  24 recall=0.8736 qps=   22173
+hnswlib                              ef=  24 recall=0.8656 qps=   11480
+mini-vectordb                        ef=  32 recall=0.9037 qps=   19410
+mini-vectordb (scalar, no prefetch)  ef=  32 recall=0.9037 qps=    9346
+faiss                                ef=  32 recall=0.9108 qps=   15452
+hnswlib                              ef=  32 recall=0.9043 qps=    8902
+mini-vectordb                        ef=  48 recall=0.9437 qps=   13904
+mini-vectordb (scalar, no prefetch)  ef=  48 recall=0.9437 qps=    7060
+faiss                                ef=  48 recall=0.9486 qps=   12177
+hnswlib                              ef=  48 recall=0.9434 qps=    6971
+mini-vectordb                        ef=  64 recall=0.9637 qps=   11140
+mini-vectordb (scalar, no prefetch)  ef=  64 recall=0.9637 qps=    5548
+faiss                                ef=  64 recall=0.9676 qps=    9695
+hnswlib                              ef=  64 recall=0.9637 qps=    5538
+mini-vectordb                        ef=  96 recall=0.9817 qps=    7786
+mini-vectordb (scalar, no prefetch)  ef=  96 recall=0.9817 qps=    3997
+faiss                                ef=  96 recall=0.9835 qps=    6758
+hnswlib                              ef=  96 recall=0.9817 qps=    3959
+mini-vectordb                        ef= 128 recall=0.9895 qps=    6113
+mini-vectordb (scalar, no prefetch)  ef= 128 recall=0.9895 qps=    3149
+faiss                                ef= 128 recall=0.9904 qps=    4942
+hnswlib                              ef= 128 recall=0.9893 qps=    3064
+mini-vectordb                        ef= 192 recall=0.9953 qps=    4238
+mini-vectordb (scalar, no prefetch)  ef= 192 recall=0.9953 qps=    2233
+faiss                                ef= 192 recall=0.9954 qps=    3328
+hnswlib                              ef= 192 recall=0.9952 qps=    2137
+mini-vectordb                        ef= 256 recall=0.9973 qps=    3053
+mini-vectordb (scalar, no prefetch)  ef= 256 recall=0.9973 qps=    1681
+faiss                                ef= 256 recall=0.9973 qps=    2593
+hnswlib                              ef= 256 recall=0.9973 qps=    1474
+mini-vectordb                        ef= 384 recall=0.9987 qps=    2031
+mini-vectordb (scalar, no prefetch)  ef= 384 recall=0.9987 qps=    1172
+faiss                                ef= 384 recall=0.9987 qps=    1740
+hnswlib                              ef= 384 recall=0.9987 qps=    1232
+mini-vectordb                        ef= 512 recall=0.9991 qps=    1751
+mini-vectordb (scalar, no prefetch)  ef= 512 recall=0.9991 qps=     968
+faiss                                ef= 512 recall=0.9990 qps=    1300
+hnswlib                              ef= 512 recall=0.9990 qps=     955
+wrote /Users/macstoreeg/Documents/mini-vectordb/bench/results/sift-128-euclidean.csv

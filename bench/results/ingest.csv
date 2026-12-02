@@ -1,0 +1,7 @@
+fsync,batch,vectors,vectors_per_s
+always,1,2000,338
+always,256,20000,19723
+interval,1,20000,21153
+interval,256,20000,25332
+never,1,20000,22505
+never,256,20000,25480

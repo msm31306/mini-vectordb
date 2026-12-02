@@ -1,0 +1,43 @@
+name: ci
+on: [push, pull_request]
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pybind11 setuptools wheel numpy fastapi uvicorn pydantic pytest httpx
+      - run: pip install --no-build-isolation -e .
+      - run: python -c "import minivectordb._core as c; print('SIMD path:', c.SIMD)"
+      - run: pytest -q
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ThreadSanitizer
+        run: clang++ -std=c++17 -O1 -g -fsanitize=thread -Isrc/cpp tests/cpp/stress.cpp -o tsan && ./tsan
+      - name: AddressSanitizer + UBSan
+        run: clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -Isrc/cpp tests/cpp/stress.cpp -o asan && ./asan
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t mini-vectordb .
+      - name: Smoke test the container
+        run: |
+          docker run -d --name mvdb -p 8000:8000 mini-vectordb
+          for i in $(seq 30); do curl -sf localhost:8000/health && break; sleep 1; done
+          curl -sf -X POST localhost:8000/collections -H 'content-type: application/json' -d '{"name":"t","dim":3}'
+          curl -sf -X POST localhost:8000/collections/t/upsert -H 'content-type: application/json' \
+            -d '{"items":[{"id":1,"vector":[1,0,0]},{"id":2,"vector":[0,1,0]}]}'
+          curl -sf -X POST localhost:8000/collections/t/search -H 'content-type: application/json' \
+            -d '{"vector":[1,0.1,0],"k":1}' | grep '"id":1'
+          docker logs mvdb

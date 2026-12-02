@@ -1,0 +1,55 @@
+glove-100-angular: n=1183514 d=100 queries=10000 metric=cosine machine=arm64
+mini-vectordb build 344.4s, 550 B/vector
+faiss build 424.3s, 544 B/vector
+hnswlib build 695.2s, 549 B/vector
+mini-vectordb exact          recall=1.000 qps=      92
+faiss exact                  recall=1.000 qps=      97
+mini-vectordb                        ef=  10 recall=0.4690 qps=   37079
+mini-vectordb (scalar, no prefetch)  ef=  10 recall=0.4690 qps=   18038
+faiss                                ef=  10 recall=0.4760 qps=   32390
+hnswlib                              ef=  10 recall=0.4707 qps=   18460
+mini-vectordb                        ef=  16 recall=0.5553 qps=   27348
+mini-vectordb (scalar, no prefetch)  ef=  16 recall=0.5553 qps=   13628
+faiss                                ef=  16 recall=0.5630 qps=   23807
+hnswlib                              ef=  16 recall=0.5581 qps=   13627
+mini-vectordb                        ef=  24 recall=0.6247 qps=   20569
+mini-vectordb (scalar, no prefetch)  ef=  24 recall=0.6247 qps=   10129
+faiss                                ef=  24 recall=0.6313 qps=   17407
+hnswlib                              ef=  24 recall=0.6250 qps=   10354
+mini-vectordb                        ef=  32 recall=0.6696 qps=   16452
+mini-vectordb (scalar, no prefetch)  ef=  32 recall=0.6696 qps=    8360
+faiss                                ef=  32 recall=0.6751 qps=   14209
+hnswlib                              ef=  32 recall=0.6701 qps=    8381
+mini-vectordb                        ef=  48 recall=0.7267 qps=   12239
+mini-vectordb (scalar, no prefetch)  ef=  48 recall=0.7267 qps=    6156
+faiss                                ef=  48 recall=0.7313 qps=   10120
+hnswlib                              ef=  48 recall=0.7269 qps=    6257
+mini-vectordb                        ef=  64 recall=0.7609 qps=    9762
+mini-vectordb (scalar, no prefetch)  ef=  64 recall=0.7609 qps=    4942
+faiss                                ef=  64 recall=0.7637 qps=    7964
+hnswlib                              ef=  64 recall=0.7619 qps=    4959
+mini-vectordb                        ef=  96 recall=0.8053 qps=    6964
+mini-vectordb (scalar, no prefetch)  ef=  96 recall=0.8053 qps=    3583
+faiss                                ef=  96 recall=0.8063 qps=    5685
+hnswlib                              ef=  96 recall=0.8053 qps=    3526
+mini-vectordb                        ef= 128 recall=0.8313 qps=    5454
+mini-vectordb (scalar, no prefetch)  ef= 128 recall=0.8313 qps=    2813
+faiss                                ef= 128 recall=0.8324 qps=    4398
+hnswlib                              ef= 128 recall=0.8312 qps=    2714
+mini-vectordb                        ef= 192 recall=0.8629 qps=    3681
+mini-vectordb (scalar, no prefetch)  ef= 192 recall=0.8629 qps=    1983
+faiss                                ef= 192 recall=0.8628 qps=    2994
+hnswlib                              ef= 192 recall=0.8637 qps=    1979
+mini-vectordb                        ef= 256 recall=0.8838 qps=    2930
+mini-vectordb (scalar, no prefetch)  ef= 256 recall=0.8838 qps=    1559
+faiss                                ef= 256 recall=0.8824 qps=    2291
+hnswlib                              ef= 256 recall=0.8841 qps=    1553
+mini-vectordb                        ef= 384 recall=0.9091 qps=    2026
+mini-vectordb (scalar, no prefetch)  ef= 384 recall=0.9091 qps=    1093
+faiss                                ef= 384 recall=0.9068 qps=    1525
+hnswlib                              ef= 384 recall=0.9095 qps=    1069
+mini-vectordb                        ef= 512 recall=0.9252 qps=    1475
+mini-vectordb (scalar, no prefetch)  ef= 512 recall=0.9252 qps=     792
+faiss                                ef= 512 recall=0.9213 qps=    1048
+hnswlib                              ef= 512 recall=0.9253 qps=     767
+wrote /Users/macstoreeg/Documents/mini-vectordb/bench/results/glove-100-angular.csv

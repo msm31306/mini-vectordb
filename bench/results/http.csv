@@ -1,0 +1,5 @@
+path,p50_ms,p99_ms
+C++ index call,0.065,0.085
+Python Collection.search,0.068,0.092
+"HTTP (FastAPI + JSON), 1 client",0.593,0.699
+"HTTP, 8 concurrent clients (req/s)",3462,
