@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel", "pybind11>=2.12"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minivectordb"
+version = "0.1.0"
+description = "A small vector database with a from-scratch HNSW index"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+server = ["fastapi>=0.110", "uvicorn>=0.29", "pydantic>=2"]
+dev = ["pytest", "httpx", "fastapi>=0.110", "uvicorn>=0.29"]
+bench = ["faiss-cpu", "h5py", "matplotlib"]
+
+[tool.setuptools]
+packages = ["minivectordb"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

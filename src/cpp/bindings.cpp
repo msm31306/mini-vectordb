@@ -1,0 +1,178 @@
+// Python bindings. Every call that touches the graph releases the GIL so other
+// Python threads (e.g. other API requests) keep running.
+#include <pybind11/numpy.h>
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
+#include "hnsw.hpp"
+
+namespace py = pybind11;
+using mvdb::HNSWIndex;
+using mvdb::Metric;
+
+using FArr = py::array_t<float, py::array::c_style | py::array::forcecast>;
+using IArr = py::array_t<int64_t, py::array::c_style | py::array::forcecast>;
+
+static Metric parse_metric(const std::string& m) {
+    if (m == "l2") return Metric::L2;
+    if (m == "cosine") return Metric::Cosine;
+    throw std::invalid_argument("metric must be 'l2' or 'cosine'");
+}
+
+static const float* check_vec(const HNSWIndex& idx, const FArr& v) {
+    if (v.ndim() != 1 || v.shape(0) != idx.dim())
+        throw std::invalid_argument("vector must have shape (" + std::to_string(idx.dim()) + ",)");
+    return v.data();
+}
+
+static void check_mat(const HNSWIndex& idx, const FArr& m) {
+    if (m.ndim() != 2 || m.shape(1) != idx.dim())
+        throw std::invalid_argument("matrix must have shape (n, " + std::to_string(idx.dim()) + ")");
+}
+
+static std::optional<std::vector<int64_t>> to_allowed(const std::optional<IArr>& a) {
+    if (!a) return std::nullopt;
+    return std::vector<int64_t>(a->data(), a->data() + a->size());
+}
+
+static py::tuple pack(const mvdb::SearchResult& r) {
+    py::array_t<int64_t> ids(r.ids.size());
+    py::array_t<float> d(r.distances.size());
+    std::copy(r.ids.begin(), r.ids.end(), ids.mutable_data());
+    std::copy(r.distances.begin(), r.distances.end(), d.mutable_data());
+    return py::make_tuple(ids, d);
+}
+
+// Batch search: rows shorter than k (tiny or heavily filtered index) are padded
+// with id -1 and distance +inf.
+template <class F>
+static py::tuple batch(const HNSWIndex& idx, const FArr& Q, int k, F&& one) {
+    check_mat(idx, Q);
+    ssize_t nq = Q.shape(0);
+    py::array_t<int64_t> ids({nq, ssize_t(k)});
+    py::array_t<float> dist({nq, ssize_t(k)});
+    auto I = ids.mutable_unchecked<2>();
+    auto D = dist.mutable_unchecked<2>();
+    const float* q = Q.data();
+    {
+        py::gil_scoped_release nogil;
+        for (ssize_t i = 0; i < nq; ++i) {
+            auto r = one(q + i * idx.dim());
+            for (ssize_t j = 0; j < k; ++j) {
+                bool have = j < ssize_t(r.ids.size());
+                I(i, j) = have ? r.ids[j] : -1;
+                D(i, j) = have ? r.distances[j] : std::numeric_limits<float>::infinity();
+            }
+        }
+    }
+    return py::make_tuple(ids, dist);
+}
+
+PYBIND11_MODULE(_core, m) {
+    m.doc() = "HNSW vector index written from scratch in C++";
+
+    py::class_<HNSWIndex>(m, "HNSWIndex")
+        .def(py::init([](int dim, const std::string& metric, int M, int ef_construction,
+                         uint64_t seed) {
+                 return std::make_unique<HNSWIndex>(dim, parse_metric(metric), M,
+                                                    ef_construction, seed);
+             }),
+             py::arg("dim"), py::arg("metric") = "l2", py::arg("M") = 16,
+             py::arg("ef_construction") = 200, py::arg("seed") = 42)
+        .def_property_readonly("dim", &HNSWIndex::dim)
+        .def_property_readonly("metric",
+                               [](const HNSWIndex& i) {
+                                   return i.metric() == Metric::L2 ? "l2" : "cosine";
+                               })
+        .def_property_readonly("M", &HNSWIndex::M)
+        .def_property_readonly("ef_construction", &HNSWIndex::ef_construction)
+        .def_property_readonly("max_level", &HNSWIndex::max_level)
+        .def_property("simd", &HNSWIndex::simd, &HNSWIndex::set_simd)
+        .def("__len__", &HNSWIndex::size)
+        .def("__contains__", &HNSWIndex::contains)
+        .def("slots_used", &HNSWIndex::capacity_used,
+             "Number of stored nodes including tombstones")
+        .def("memory_bytes", &HNSWIndex::memory_bytes)
+        .def("add",
+             [](HNSWIndex& idx, const FArr& v, int64_t id) {
+                 const float* p = check_vec(idx, v);
+                 py::gil_scoped_release nogil;
+                 idx.add(p, id);
+             },
+             py::arg("vector"), py::arg("id"))
+        .def("add_batch",
+             [](HNSWIndex& idx, const FArr& X, const IArr& ids) {
+                 check_mat(idx, X);
+                 if (ids.ndim() != 1 || ids.shape(0) != X.shape(0))
+                     throw std::invalid_argument("ids must have shape (n,)");
+                 const float* x = X.data();
+                 const int64_t* id = ids.data();
+                 ssize_t n = X.shape(0);
+                 py::gil_scoped_release nogil;
+                 for (ssize_t i = 0; i < n; ++i) idx.add(x + i * idx.dim(), id[i]);
+             },
+             py::arg("vectors"), py::arg("ids"))
+        .def("remove",
+             [](HNSWIndex& idx, int64_t id) {
+                 py::gil_scoped_release nogil;
+                 return idx.remove(id);
+             },
+             py::arg("id"))
+        .def("get", [](const HNSWIndex& idx, int64_t id) {
+            auto v = idx.get(id);
+            py::array_t<float> out(v.size());
+            std::copy(v.begin(), v.end(), out.mutable_data());
+            return out;
+        })
+        .def("ids", [](const HNSWIndex& idx) {
+            auto v = idx.ids();
+            py::array_t<int64_t> out(v.size());
+            std::copy(v.begin(), v.end(), out.mutable_data());
+            return out;
+        })
+        .def("search",
+             [](const HNSWIndex& idx, const FArr& q, int k, int ef,
+                const std::optional<IArr>& allowed, double ratio) {
+                 const float* p = check_vec(idx, q);
+                 auto al = to_allowed(allowed);
+                 mvdb::SearchResult r;
+                 {
+                     py::gil_scoped_release nogil;
+                     r = idx.search(p, k, ef, al ? &*al : nullptr, ratio);
+                 }
+                 return pack(r);
+             },
+             py::arg("query"), py::arg("k") = 10, py::arg("ef") = 64,
+             py::arg("allowed") = py::none(), py::arg("brute_force_ratio") = 0.02)
+        .def("search_exact",
+             [](const HNSWIndex& idx, const FArr& q, int k, const std::optional<IArr>& allowed) {
+                 const float* p = check_vec(idx, q);
+                 auto al = to_allowed(allowed);
+                 mvdb::SearchResult r;
+                 {
+                     py::gil_scoped_release nogil;
+                     r = idx.search_exact(p, k, al ? &*al : nullptr);
+                 }
+                 return pack(r);
+             },
+             py::arg("query"), py::arg("k") = 10, py::arg("allowed") = py::none())
+        .def("search_batch",
+             [](const HNSWIndex& idx, const FArr& Q, int k, int ef) {
+                 return batch(idx, Q, k, [&](const float* q) { return idx.search(q, k, ef); });
+             },
+             py::arg("queries"), py::arg("k") = 10, py::arg("ef") = 64)
+        .def("search_exact_batch",
+             [](const HNSWIndex& idx, const FArr& Q, int k) {
+                 return batch(idx, Q, k, [&](const float* q) { return idx.search_exact(q, k); });
+             },
+             py::arg("queries"), py::arg("k") = 10)
+        .def("save",
+             [](const HNSWIndex& idx, const std::string& path) {
+                 py::gil_scoped_release nogil;
+                 idx.save(path);
+             })
+        .def_static("load", [](const std::string& path) {
+            py::gil_scoped_release nogil;
+            return HNSWIndex::load(path);
+        });
+}
