@@ -1,21 +1,29 @@
-I built a vector database from scratch, and its search index ended up 18% faster than FAISS on the standard SIFT1M benchmark.
+I built a vector database from scratch, and on my laptop its search index ran 18% faster than FAISS on the standard SIFT1M benchmark.
 
-mini-vectordb is the engine behind semantic search and RAG, written by hand: an HNSW graph index in C++ with Python bindings, a REST API, and storage that survives a crash.
+Vector databases are what power semantic search and RAG: you store embeddings and ask "which stored vectors are closest to this one?" mini-vectordb does that with an HNSW graph index I wrote in C++ from the original paper, with Python bindings, a REST API, metadata filters and storage that survives a crash.
 
-The numbers (1 million vectors, one CPU core, Apple M3 laptop):
-- 5,930 searches/s at 0.99 recall@10, vs 5,030 for FAISS and 2,930 for hnswlib with the same graph settings
-- Same recall as both at every setting, so the graph itself is correct; the speed comes from engineering
-- Index build 241 s vs 275 s (FAISS) and 457 s (hnswlib)
+Photo 1 is the main result. It shows speed (queries per second) against accuracy (recall@10) on 1 million vectors, one CPU core, Apple M3. At 0.99 recall mine does 5,930 searches/s, FAISS 5,030 and hnswlib 2,930. The dashed line is my own code before optimization. NEON SIMD distance functions plus prefetching the next vector during the graph walk doubled its speed.
 
-What moved the needle:
-1. NEON SIMD distance kernels plus prefetching the next vector during the graph walk: 2x faster search. Compilers won't vectorize a float sum for you, because reordering float math changes the result.
-2. Filtered search: with a filter matching 0.1% of the data, graph search does 23 queries/s and brute force over the matches does 38,700. The index switches strategy automatically.
-3. Group commit: a real disk sync on macOS takes about 3 ms, so 1 write per sync caps out at 338 writes/s. Batching 256 per sync gives 19,700/s with the same guarantee.
+Photo 2 shows filtered search ("find similar items, but only category=shoes"). When only 0.1% of items match, walking the graph manages 23 searches/s, while scanning just the matching items does 38,700. The database picks the faster strategy on its own based on how many items match.
 
-Honest caveats: hnswlib has no ARM SIMD path, so part of that gap is Apple Silicon specific. And the HTTP layer adds 9x the search time itself (0.59 ms vs 0.065 ms), which is why production systems use binary protocols.
+Photo 3 shows group commit. Every write has to be forced to disk (fsync) before the server says OK, and in my first version each write waited for its own fsync while holding a lock, so adding more clients added nothing. Now writes that arrive while one fsync is running share the next one. With 16 clients that's 1.9x more writes per second, and writes still never become visible before they are on disk.
 
-Durability is tested, not claimed: a test starts the server, writes from 3 threads, kill -9s it, and checks every acknowledged write survived.
+Photo 4 is the repo.
+
+Two honest notes:
+1. The speed lead is an Apple Silicon result. hnswlib has no ARM SIMD path, and on an Intel cloud VM the three libraries came out close, with hnswlib slightly ahead.
+2. A code review of my first version found real bugs: filtered searches waited behind disk syncs, bad input could crash requests with a 500, and a filter for true also matched 1. All are fixed now, each with a test (57 tests, including a kill -9 crash test).
 
 Code, charts and a plain-language explainer: https://github.com/msm31306/mini-vectordb
 
-#VectorSearch #MachineLearning #Backend #CPlusPlus #MLInfrastructure
+I'm a recent computer engineering graduate looking for junior backend or ML infrastructure roles. If your team works on search, databases or ML infra, I'd love to talk.
+
+#VectorSearch #Databases #CPlusPlus #BackendEngineering #MLInfrastructure
+
+---
+
+Images to attach, in this order:
+1. 1_recall_vs_speed.png (SIFT1M: mini-vectordb vs FAISS vs hnswlib)
+2. 2_filtered_search.png (graph vs brute force by filter selectivity)
+3. 3_group_commit.png (writes per second vs concurrent clients)
+4. 4_readme_top.png (the top of the README on GitHub)

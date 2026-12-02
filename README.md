@@ -1,6 +1,6 @@
 # mini-vectordb
 
-**A vector database written from scratch. On SIFT1M at 0.99 recall@10 its hand-written HNSW index runs 5,930 queries/s on one core: 18% faster than FAISS (5,030) and 2x faster than hnswlib (2,930) on the same graph settings. Writes survive `kill -9`.**
+**A vector database written from scratch. On SIFT1M at 0.99 recall@10, on one core of an Apple M3, its hand-written HNSW index runs 5,930 queries/s: 18% faster than FAISS (5,030) and 2x faster than hnswlib (2,930) on the same graph settings. Writes survive `kill -9`.**
 
 Measured on an Apple M3 MacBook Air (fanless, 24 GB), one thread per library, M=16, efConstruction=200, 10,000 queries, median of 3 runs.
 
@@ -8,12 +8,13 @@ Measured on an Apple M3 MacBook Air (fanless, 24 GB), one thread per library, M=
 
 ## What it is
 
-- **HNSW index in C++17** (`src/cpp/hnsw.hpp`, ~570 lines with save/load), written from the paper. Includes the neighbor-selection heuristic, tombstone deletes, filtered search, binary save/load, and a reader-writer lock so searches run in parallel with inserts. Exposed to Python with pybind11; every call releases the GIL.
+- **HNSW index in C++17** (`src/cpp/hnsw.hpp`, ~670 lines with save/load), written from the paper. Includes the neighbor-selection heuristic, tombstone deletes, filtered search, checksummed binary save/load, and a reader-writer lock: many searches run in parallel, and an insert briefly blocks them while it links its node. Exposed to Python with pybind11; every call that does real work (search, add, save, load) releases the GIL.
 - **NEON (ARM) and AVX2 (x86) distance kernels** plus memory prefetching during graph walks. Together they doubled search speed.
-- **Durable storage:** a write-ahead log with CRC32 checksums and group commit, atomic snapshots, and crash recovery that drops a torn last record.
+- **Durable storage:** a write-ahead log with CRC32 checksums and real group commit (concurrent writers share one fsync), atomic snapshots with their own CRC32, and crash recovery that drops a torn last record.
+- **Background compaction:** deletes are tombstones; once they pass 20% of the graph, the index is rebuilt in the background while reads and writes continue.
 - **Metadata filters** through an inverted index. Search switches between filtered graph search and brute force depending on how selective the filter is.
 - **REST API** (FastAPI): collections, upsert, search, delete, get, snapshot, compact.
-- **Tests:** 42 pytest tests, including a real `kill -9` crash test. A C++ stress test runs clean under ThreadSanitizer and AddressSanitizer/UBSan. CI on Linux (tests, sanitizers, Docker build and smoke test); the NEON path is tested locally on Apple Silicon.
+- **Tests:** 57 pytest tests, including a real `kill -9` crash test, group commit ordering, and corrupted snapshot files. A C++ stress test runs clean under ThreadSanitizer and AddressSanitizer/UBSan. CI on Linux (tests, sanitizers, Docker build and smoke test); the NEON path is tested locally on Apple Silicon.
 
 New to vector search? Read [docs/EXPLAINED.md](docs/EXPLAINED.md) (plain-language explanation plus interview questions).
 
@@ -35,7 +36,9 @@ Values are interpolated between measured `efSearch` points (raw: [sift CSV](benc
 |---|---:|---:|---:|
 | SIFT1M | **241 s** | 275 s | 457 s |
 | GloVe-100 | **344 s** | 424 s | 695 s |
-| Memory per vector, SIFT1M | 662 B | 656 B | 661 B |
+| Memory per vector, SIFT1M | 662 B* | 656 B | 661 B |
+
+\* Vectors + graph in RAM. It leaves out the id hash map (about 40 more bytes per vector), so mine is really about 700 B. The FAISS and hnswlib numbers are their saved file sizes.
 
 ![Recall vs QPS, GloVe-100](bench/results/glove-100-angular_recall_qps.png)
 
@@ -46,6 +49,7 @@ Values are interpolated between measured `efSearch` points (raw: [sift CSV](benc
 - **FAISS is the fairer rival.** It has ARM SIMD. Mine is 8 to 35% faster at equal recall. My best guess is prefetching plus less per-query overhead: FAISS's HNSW is general-purpose (pluggable distance computers, more bookkeeping). I haven't profiled FAISS to confirm.
 - **GloVe is harder than SIFT.** The same settings only reach 0.93 recall at ef=512. Word embeddings have high intrinsic dimension and hub points that attract many links. Reaching 0.95+ needs larger `M`.
 - **Caveat:** this is one fanless laptop. I interleaved the systems at every ef point so thermal throttling hits them equally, and took the median of 3 runs.
+- **On x86 the lead disappears.** A quick check on a 4-vCPU Intel Xeon cloud VM (100k synthetic clustered vectors, AVX2 path, same settings) put them close together: hnswlib was fastest at every ef (3 to 17% ahead of mine), and mine was level with FAISS. That run used synthetic data, so treat it as a sanity check, not a result. The 18% is an Apple M3 number.
 
 ### The optimization: before and after
 
@@ -60,11 +64,11 @@ Build time also dropped about 2.8x (measured on 20k vectors). The compiler does 
 
 ![Filtered search](bench/results/filtered_search.png)
 
-With a filter, HNSW has to walk past non-matching nodes. When only 0.1% of vectors match, filtered graph search manages 23 queries/s, while scanning just the matching ids gets 38,700 (with exact results). Above about 3% the graph wins again. The index switches automatically at 2% (`brute_force_ratio`), so the "auto" line follows the better of the two. ([CSV](bench/results/filtered.csv))
+With a filter, HNSW has to walk past non-matching nodes. When only 0.1% of vectors match, filtered graph search manages 23 queries/s, while scanning just the matching ids gets 38,700 (with exact results). The crossover is between 1% and 3% (at 1% brute force is 19x faster, at 3% the graph is 1.3x faster). The index switches automatically at 2% (`brute_force_ratio`), so the "auto" line follows the better of the two. ([CSV](bench/results/filtered.csv))
 
 While building this I found the first filtered version spent most of its time on setup, not search: it built a 1M-entry bitmap with hash lookups on every query. Replacing that with a binary search over sorted allowed ids made 30%-selectivity queries 2.3x faster (1,050 to 2,380 queries/s).
 
-### Durability costs: group commit
+### Durability costs: batching and group commit
 
 | fsync policy | batch 1 (vectors/s) | batch 256 (vectors/s) |
 |---|---:|---:|
@@ -73,6 +77,18 @@ While building this I found the first filtered version spent most of its time on
 | `never` | 22,510 | 25,480 |
 
 On macOS a real sync (`F_FULLFSYNC`, which also flushes the drive's cache) costs about 3 ms. With one vector per request that caps writes at ~340/s. Batching 256 vectors behind one sync is 58x faster with the same guarantee. ([CSV](bench/results/ingest.csv))
+
+Batching only helps a client that sends big requests. **Group commit** helps many clients that each send one vector: while one fsync is running, new writes pile up, and the next fsync covers all of them. Writes are still applied in log order and only become visible once they are on disk.
+
+| Concurrent clients, 1 vector each, `fsync=always` | before (vectors/s) | with group commit | writes per fsync |
+|---|---:|---:|---:|
+| 1 | 1,650 | 1,580 | 1.0 |
+| 4 | 1,530 | 2,630 | 1.5 |
+| 16 | 1,510 | **2,920** | 1.8 |
+
+![Group commit](bench/results/group_commit.png)
+
+Measured on a Linux cloud VM where an fsync costs only 0.3 ms, so Python and the graph insert are the bottleneck and the gain is 1.9x. Before the change, adding clients did nothing because every write held the lock through its own fsync. ([CSV](bench/results/group_commit.csv), `python bench/run_group_commit.py`)
 
 ### What HTTP costs
 
@@ -139,16 +155,18 @@ python bench/run_ann.py sift-128-euclidean
 python bench/run_ann.py glove-100-angular
 python bench/run_filtered.py
 python bench/run_system.py
+python bench/run_group_commit.py
 python bench/plot.py
 ```
 
 ## Design notes and limits
 
-- **Deletes are tombstones.** Deleted nodes keep routing the graph and are skipped in results. `compact` rebuilds from live vectors.
-- **Writes are serialized** per collection; searches run in parallel. Build is single-threaded.
-- **Snapshots block writes** of that collection while they are written (seconds at 1M vectors). Searches continue.
-- **Filters** support equality and `$in` on scalar fields, ANDed across fields. No range filters yet.
-- **IDs are 64-bit integers.**
+- **Deletes are tombstones.** Deleted nodes keep routing the graph and are skipped in results. Compaction rebuilds from live vectors, automatically once tombstones pass 20% (or on `POST /compact`). The rebuild runs in the background; writes made during it are replayed onto the new graph before the swap.
+- **Writes are ordered** per collection (one WAL), but their fsyncs are shared by group commit. Searches run in parallel. Graph build is single-threaded.
+- **Snapshots block writes** of that collection while they are written (seconds at 1M vectors). Searches, including filtered ones, continue.
+- **Corruption is detected, not repaired.** WAL records and snapshot files carry CRC32 checksums. A bad WAL tail is cut off; a bad snapshot stops startup with a clear error instead of loading garbage.
+- **Filters** support equality and `$in` on scalar fields, ANDed across fields. `true` and `1` are different values; `1` and `1.0` are the same (like JSON numbers). No range filters yet.
+- **IDs are signed 64-bit integers.** Anything else, and NaN/inf in vectors or metadata, is rejected with a 422.
 - **x86 builds use AVX2 + FMA**, so they need a 2013 or newer CPU.
 
 ## Project layout

@@ -4,7 +4,7 @@
 
 An embedding model turns text, images or audio into a list of numbers (a vector), so that similar things get vectors that are close together. "Find documents like this one" becomes "find the vectors closest to this vector". That is the core of semantic search, recommendations and RAG (retrieval for LLMs).
 
-The obvious way is to compare the query with every stored vector and keep the closest 10. That is **brute force**, and it is exact. It is also slow at scale: 1 million SIFT vectors x 128 numbers = 128 million multiply-adds per query. On one Apple M3 core that is about 1,000 queries per second at best, and it gets linearly worse as data grows.
+The obvious way is to compare the query with every stored vector and keep the closest 10. That is **brute force**, and it is exact. It is also slow at scale: 1 million SIFT vectors x 128 numbers = 128 million multiply-adds per query. The 512 MB of vectors must stream from memory for every query, so one Apple M3 core manages about 90 queries per second (measured: 88), and it gets linearly worse as data grows.
 
 **Approximate nearest neighbor (ANN)** search gives up a little accuracy for a lot of speed. We measure accuracy as **recall@10**: of the true 10 nearest neighbors, how many did we return? 0.95 means 9.5 out of 10 on average.
 
@@ -32,7 +32,7 @@ A pure greedy walk gets stuck in local dead ends, so we keep a list of the best 
 
 ## Deletes: tombstones
 
-Removing a node from the graph would cut paths that other searches rely on. So a delete only marks the node as dead (a tombstone). Searches still walk through it but never return it. The cost: dead nodes still take memory and search time. `compact` rebuilds the graph from live vectors only. Real systems (Lucene, Milvus, Qdrant) do the same thing under different names.
+Removing a node from the graph would cut paths that other searches rely on. So a delete only marks the node as dead (a tombstone). Searches still walk through it but never return it. The cost: dead nodes still take memory and search time. Compaction rebuilds the graph from live vectors only. It starts by itself once tombstones are over 20% of the graph, and runs in the background: it copies the live vectors, builds a new graph while the old one keeps serving reads and writes, replays the writes that happened meanwhile, then swaps. Real systems (Lucene, Milvus, Qdrant) do the same thing under different names.
 
 ## Filters: when to leave the graph
 
@@ -50,8 +50,11 @@ The index lives in RAM. If the process dies, RAM is gone. The rule every databas
 - Each write becomes a record in the WAL: `[length][checksum][data]`.
 - `fsync` forces the record onto the disk before we acknowledge. On macOS plain `fsync` is not enough (the drive may keep data in its own cache), so we use `F_FULLFSYNC`, like SQLite does.
 - After a crash we replay the log. A crash in the middle of writing leaves a half record at the end; its length or checksum will not match, so we cut it off. That write was never acknowledged, so nothing promised is lost.
+- Snapshot files carry a checksum too, and loading checks that every graph link points to a real node. A damaged snapshot stops startup with an error instead of crashing later or returning wrong results.
 
-**fsync policies:** `always` (sync before every OK, safest, slowest), `interval` (sync every 100 ms in the background, may lose the last 100 ms on power loss, like Redis), `never`. Because one fsync costs about the same for 1 record or 256, batching writes into one request multiplies throughput. This is **group commit**.
+**fsync policies:** `always` (sync before every OK, safest, slowest), `interval` (sync every 100 ms in the background, may lose the last 100 ms on power loss, like Redis), `never`. Because one fsync costs about the same for 1 record or 256, batching writes into one request multiplies throughput.
+
+**Group commit** does the same for many small clients. Each write is appended to the log in order, then waits for the disk. If an fsync is already running, it just waits for the next one; the first waiter becomes the "leader" and runs one fsync that covers everyone who is waiting. Then the writes are applied to the index in log order, so a reader never sees a write that is not yet on disk, and replay after a crash produces exactly the same state. Postgres, MySQL and Kafka all do this.
 
 **Snapshots** stop the log from growing forever. Save the whole index to a new folder, then atomically switch a `CURRENT` pointer file to it (write temp file, then `rename`, which is atomic), then delete the old snapshot and log. A crash at any step leaves `CURRENT` pointing to a complete snapshot plus a log with everything after it.
 
@@ -59,7 +62,7 @@ The test `tests/test_crash.py` proves it: start a real server, write from 3 thre
 
 ## Why C++ for the core
 
-A Python loop does maybe 10-50 million simple operations per second; one HNSW query at high recall does thousands of distance computations of 128 multiply-adds each. Written in Python the benchmark would only measure the Python interpreter. The core is C++17, exposed with pybind11. Every call releases Python's GIL, so the API server's threads can search in parallel. A reader-writer lock inside the index lets many searches run at once while inserts take turns.
+A Python loop does maybe 10-50 million simple operations per second; one HNSW query at high recall does thousands of distance computations of 128 multiply-adds each. Written in Python the benchmark would only measure the Python interpreter. The core is C++17, exposed with pybind11. Every call that does real work releases Python's GIL, so the API server's threads can search in parallel. A reader-writer lock inside the index lets many searches run at once; an insert takes the lock alone for the fraction of a millisecond it needs to link its node.
 
 ## The optimizations that mattered
 
@@ -74,7 +77,8 @@ A Python loop does maybe 10-50 million simple operations per second; one HNSW qu
 4. **How do deletes work in HNSW?** Tombstones plus periodic rebuild. Explain why physically removing nodes damages the graph.
 5. **Filtered search: what goes wrong and how do you fix it?** Post-filtering returns too few results; in-graph filtering gets slow for selective filters; switch to brute force over the matches below a threshold.
 6. **What happens if the server crashes mid-write?** Walk through WAL, checksum, torn tail, replay, snapshot pointer swap.
-7. **Is fsync enough?** Not on macOS (`F_FULLFSYNC`); and the directory must be fsynced after a rename so the new name survives.
-8. **How would you scale this to 1 billion vectors?** Shard by id across machines and merge top-k from each shard; compress vectors with product quantization (8-32x less memory); keep the graph in RAM and full vectors on SSD (DiskANN); replicate each shard with Raft for availability.
-9. **Why release the GIL?** Without it, only one Python thread runs at a time, so concurrent API requests would search one after another.
-10. **How did you make the benchmark fair?** Same algorithm and parameters, one thread each, same queries and ground truth, interleaved runs so thermal throttling hits everyone equally, median of 3 runs.
+7. **How do you make many small durable writes fast?** Group commit: one fsync covers every writer waiting at that moment. Explain why the apply order must match the log order.
+8. **Is fsync enough?** Not on macOS (`F_FULLFSYNC`); and the directory must be fsynced after a rename so the new name survives.
+9. **How would you scale this to 1 billion vectors?** Shard by id across machines and merge top-k from each shard; compress vectors with product quantization (8-32x less memory); keep the graph in RAM and full vectors on SSD (DiskANN); replicate each shard with Raft for availability.
+10. **Why release the GIL?** Without it, only one Python thread runs at a time, so concurrent API requests would search one after another.
+11. **How did you make the benchmark fair?** Same algorithm and parameters, one thread each, same queries and ground truth, interleaved runs so thermal throttling hits everyone equally, median of 3 runs. And say where it does not generalize: the lead over FAISS and hnswlib is on Apple Silicon; on x86 they are close.

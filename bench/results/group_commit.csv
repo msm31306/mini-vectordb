@@ -1,0 +1,6 @@
+machine,clients,before_writes_per_s,after_writes_per_s,after_writes_per_fsync
+linux-x86 (4 vCPU cloud VM),1,1650,1580,1.0
+linux-x86 (4 vCPU cloud VM),2,1540,2330,1.0
+linux-x86 (4 vCPU cloud VM),4,1530,2630,1.5
+linux-x86 (4 vCPU cloud VM),8,1520,2810,1.8
+linux-x86 (4 vCPU cloud VM),16,1510,2920,1.8

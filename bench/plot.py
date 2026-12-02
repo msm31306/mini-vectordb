@@ -104,8 +104,37 @@ def filtered(path):
     print("wrote", out)
 
 
+def group_commit(path):
+    rows = list(csv.DictReader(open(path)))
+    machine = rows[0]["machine"]
+    x = [int(r["clients"]) for r in rows]
+    fig, ax = plt.subplots(figsize=(8, 4.5), dpi=150, facecolor=SURFACE)
+    style_axes(ax)
+    ax.plot(x, [float(r["before_writes_per_s"]) for r in rows], color="#8a8984", ls="--", marker="o",
+            mfc=SURFACE, lw=2, ms=6, label="Before: every write holds the lock through its own fsync")
+    ax.plot(x, [float(r["after_writes_per_s"]) for r in rows], color="#2a78d6", marker="o", lw=2, ms=6,
+            label="Group commit: one fsync covers every waiting writer")
+    ax.set_xscale("log", base=2)
+    ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
+    ax.set_ylim(bottom=0)
+    ax.set_xlabel("Concurrent clients, each upserting 1 vector at a time", color=INK2)
+    ax.set_ylabel("Durable writes per second", color=INK2)
+    ax.set_title("Group commit: more clients, more writes per fsync", color=INK, loc="left",
+                 fontsize=12, fontweight="bold")
+    ax.legend(frameon=False, fontsize=9, labelcolor=INK, loc="lower right")
+    ax.text(1.0, -0.22, f"fsync=always, 128-dim vectors. {machine}.", transform=ax.transAxes,
+            ha="right", fontsize=8, color=INK2)
+    fig.tight_layout()
+    out = os.path.join(RES, "group_commit.png")
+    fig.savefig(out, facecolor=SURFACE)
+    plt.close(fig)
+    print("wrote", out)
+
+
 if __name__ == "__main__":
     for p in sorted(glob.glob(os.path.join(RES, "*-*-*.csv"))):
         recall_qps(p)
     if os.path.exists(os.path.join(RES, "filtered.csv")):
         filtered(os.path.join(RES, "filtered.csv"))
+    if os.path.exists(os.path.join(RES, "group_commit.csv")):
+        group_commit(os.path.join(RES, "group_commit.csv"))
