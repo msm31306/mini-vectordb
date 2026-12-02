@@ -106,7 +106,7 @@ def test_compact_drops_tombstones(tmp_path):
     X = vecs(200)
     c.upsert(list(range(200)), X)
     c.delete(list(range(100)))
-    assert c.compact() == {"slots_before": 200, "slots_after": 100}
+    assert c.compact() == {"status": "done", "slots_before": 200, "slots_after": 100}
     assert c.search(X[150], k=1)[0]["id"] == 150
 
 

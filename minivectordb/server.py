@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import os
 from contextlib import asynccontextmanager
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Path
 from pydantic import BaseModel, Field
 
 from .collection import Database, FilterError
 
 Meta = dict[str, Any]
+Id = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]  # ids are signed 64-bit
 
 
 class CreateCollection(BaseModel):
@@ -28,7 +29,7 @@ class CreateCollection(BaseModel):
 
 
 class Item(BaseModel):
-    id: int
+    id: Id
     vector: list[float]
     metadata: Meta | None = None
 
@@ -46,7 +47,7 @@ class Search(BaseModel):
 
 
 class DeleteReq(BaseModel):
-    ids: list[int] = Field(min_length=1)
+    ids: list[Id] = Field(min_length=1, max_length=10_000)
 
 
 db: Database | None = None
@@ -130,7 +131,7 @@ def delete(name: str, req: DeleteReq):
 
 
 @app.get("/collections/{name}/items/{item_id}")
-def get_item(name: str, item_id: int):
+def get_item(name: str, item_id: Annotated[int, Path(ge=-(2**63), le=2**63 - 1)]):
     item = coll(name).get(item_id)
     if item is None:
         raise HTTPException(404, "item not found")
@@ -144,4 +145,6 @@ def snapshot(name: str):
 
 @app.post("/collections/{name}/compact")
 def compact(name: str):
+    """Rebuild the graph without tombstones. Blocks until done; writes and
+    searches keep working meanwhile. Also runs automatically in the background."""
     return coll(name).compact()

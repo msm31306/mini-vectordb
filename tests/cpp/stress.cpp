@@ -31,7 +31,14 @@ int main() {
                 if (r.ids.empty()) std::abort();
             }
         });
+    // Saves run concurrently with the writer and readers (shared lock).
+    std::thread saver([&] {
+        for (int i = 0; i < 5; ++i) idx.save("/tmp/mvdb_stress.bin");
+    });
     writer.join();
     for (auto& r : readers) r.join();
+    saver.join();
+    auto back = mvdb::HNSWIndex::load("/tmp/mvdb_stress.bin");  // checksum + structure checks
+    if (back->size() == 0) std::abort();
     std::printf("ok, %zu live\n", idx.size());
 }

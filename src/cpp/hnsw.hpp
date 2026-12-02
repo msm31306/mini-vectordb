@@ -8,7 +8,8 @@
 //   Upper-level links are stored per node, only for nodes that have them.
 // - Deletes are tombstones: a deleted node keeps routing the graph but never
 //   appears in results. Compaction = rebuild from live vectors (done in Python).
-// - One reader-writer lock: many searches at once, inserts/deletes exclusive.
+// - One reader-writer lock: many searches run at once; an insert or delete is
+//   exclusive, so it briefly blocks searches while it runs.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -91,7 +92,10 @@ public:
         std::shared_lock lk(mu_);
         return ext_ids_.size();
     }
-    int max_level() const { return max_level_; }
+    int max_level() const {
+        std::shared_lock lk(mu_);
+        return max_level_;
+    }
 
     // ---------- writes ----------
     // Insert or replace the vector stored under external id `ext`.
@@ -176,7 +180,22 @@ public:
         return out;
     }
 
-    // Bytes used by vectors + graph (excludes the id hash map).
+    // All live (external id, stored vector) pairs, in internal-id order.
+    void export_live(std::vector<int64_t>& ids_out, std::vector<float>& vecs_out) const {
+        std::shared_lock lk(mu_);
+        ids_out.clear();
+        vecs_out.clear();
+        ids_out.reserve(id_map_.size());
+        vecs_out.reserve(id_map_.size() * size_t(dim_));
+        for (uint32_t i = 0; i < ext_ids_.size(); ++i) {
+            if (deleted_[i]) continue;
+            ids_out.push_back(ext_ids_[i]);
+            vecs_out.insert(vecs_out.end(), vec(i), vec(i) + dim_);
+        }
+    }
+
+    // Bytes used by vectors + graph. Excludes the external->internal id hash
+    // map (roughly 40 more bytes per live vector with libstdc++/libc++).
     size_t memory_bytes() const {
         std::shared_lock lk(mu_);
         size_t b = data_.size() * sizeof(float) + l0_.size() * sizeof(uint32_t) +

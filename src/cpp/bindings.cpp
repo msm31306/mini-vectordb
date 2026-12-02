@@ -1,5 +1,6 @@
-// Python bindings. Every call that touches the graph releases the GIL so other
-// Python threads (e.g. other API requests) keep running.
+// Python bindings. Every call that does real work (add, search, save, load,
+// export) releases the GIL so other Python threads (e.g. other API requests)
+// keep running. Small lookups (len, contains, get) keep it; they are microseconds.
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -132,6 +133,21 @@ PYBIND11_MODULE(_core, m) {
             std::copy(v.begin(), v.end(), out.mutable_data());
             return out;
         })
+        .def("export_live",
+             [](const HNSWIndex& idx) {
+                 std::vector<int64_t> ids;
+                 std::vector<float> vecs;
+                 {
+                     py::gil_scoped_release nogil;
+                     idx.export_live(ids, vecs);
+                 }
+                 py::array_t<int64_t> I(ids.size());
+                 py::array_t<float> X({ssize_t(ids.size()), ssize_t(idx.dim())});
+                 std::copy(ids.begin(), ids.end(), I.mutable_data());
+                 std::copy(vecs.begin(), vecs.end(), X.mutable_data());
+                 return py::make_tuple(I, X);
+             },
+             "All live ids and their stored vectors, as (ids, matrix)")
         .def("search",
              [](const HNSWIndex& idx, const FArr& q, int k, int ef,
                 const std::optional<IArr>& allowed, double ratio) {

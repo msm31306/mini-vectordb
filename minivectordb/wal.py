@@ -12,6 +12,12 @@ Payload:
 
 A crash can leave a half-written last record. On open we scan the file, stop at
 the first record whose length or checksum is wrong, and cut the file there.
+
+Group commit: `write()` appends records and returns the byte offset where they
+end; `sync_to(offset)` returns once that offset is on disk. When several
+threads are waiting, the first one becomes the leader and runs one fsync that
+covers everything written so far; the others just wait for it. So N concurrent
+writers pay for about one fsync, not N.
 """
 from __future__ import annotations
 
@@ -60,7 +66,8 @@ class Delete:
 
 
 def encode_upsert(id_: int, vector: np.ndarray, metadata: dict) -> bytes:
-    meta = json.dumps(metadata, separators=(",", ":")).encode() if metadata else b""
+    # allow_nan=False: NaN/Infinity are not valid JSON and would break responses later.
+    meta = json.dumps(metadata, separators=(",", ":"), allow_nan=False).encode() if metadata else b""
     return b"U" + UPSERT_HEAD.pack(id_, len(meta)) + meta + vector.astype("<f4").tobytes()
 
 
@@ -106,7 +113,8 @@ def scan(path: str) -> tuple[list[bytes], int]:
 class WAL:
     """Append-only log file with a configurable fsync policy.
 
-    always:   fsync before every acknowledgement (safest, slowest)
+    always:   fsync before every acknowledgement (safest); concurrent writers
+              share fsyncs through group commit
     interval: a background thread fsyncs every `interval_ms`; a crash can lose
               the last interval of acknowledged writes (like Redis appendfsync everysec)
     never:    leave it to the OS; a power loss can lose recent writes
@@ -122,11 +130,17 @@ class WAL:
         self._f = open(path, "ab")
         if self.truncated_bytes:
             self._f.truncate(good)  # drop the torn tail
+        if good or self.truncated_bytes:
+            # What we are about to replay may only be in the OS cache (the last
+            # run was killed, not the machine). Make it durable before new writes.
             durable_sync(self._f.fileno())
         self.size = good
         self.records = len(payloads)
-        self._lock = threading.Lock()
-        self._dirty = False
+        self._cond = threading.Condition()  # guards the fields below
+        self._synced = good       # bytes known to be on disk
+        self._syncing = False     # a leader is running fsync right now
+        self._error: BaseException | None = None
+        self.syncs = 0            # fsyncs done for acknowledgements (group commit metric)
         self._closed = False
         self._interval = interval_ms / 1000
         self._flusher = None
@@ -134,35 +148,76 @@ class WAL:
             self._flusher = threading.Thread(target=self._flush_loop, daemon=True)
             self._flusher.start()
 
-    def append(self, payloads: list[bytes]) -> None:
-        """Write a group of records with one write() and at most one fsync."""
+    def write(self, payloads: list[bytes]) -> int:
+        """Append records (one write() call) without waiting for the disk.
+        Returns the file offset where these records end."""
         buf = b"".join(HEADER.pack(len(p), zlib.crc32(p)) + p for p in payloads)
-        with self._lock:
+        with self._cond:
+            if self._closed:
+                raise RuntimeError("WAL is closed")
             self._f.write(buf)
-            self._f.flush()
-            if self.policy == "always":
-                durable_sync(self._f.fileno())
-            else:
-                self._dirty = True
+            self._f.flush()  # into the OS page cache: survives a process crash
             self.size += len(buf)
             self.records += len(payloads)
+            return self.size
+
+    def sync_to(self, offset: int) -> None:
+        """Block until everything up to `offset` is durable (policy "always").
+        For "interval" and "never" this returns immediately."""
+        if self.policy != "always":
+            return
+        with self._cond:
+            while self._synced < offset:
+                if self._error is not None:
+                    raise OSError("an earlier fsync failed; the WAL is unusable") from self._error
+                if self._syncing:  # someone else's fsync is in flight: wait for it
+                    self._cond.wait()
+                    continue
+                # Become the leader: one fsync for everything written so far.
+                self._syncing = True
+                upto = self.size
+                fd = self._f.fileno()
+                self._cond.release()
+                try:
+                    durable_sync(fd)
+                except BaseException as e:
+                    self._cond.acquire()
+                    self._error = e  # like Postgres: never retry a failed fsync
+                    self._syncing = False
+                    self._cond.notify_all()
+                    raise
+                self._cond.acquire()
+                self.syncs += 1
+                self._syncing = False
+                self._synced = max(self._synced, upto)
+                self._cond.notify_all()
+
+    def append(self, payloads: list[bytes]) -> None:
+        """write() + sync_to(): durable when this returns (policy "always")."""
+        self.sync_to(self.write(payloads))
 
     def _flush_loop(self) -> None:
-        while not self._closed:
+        while True:
             time.sleep(self._interval)
-            with self._lock:
-                if self._dirty and not self._closed:
+            with self._cond:
+                if self._closed:
+                    return
+                if self._synced < self.size and not self._syncing:
                     durable_sync(self._f.fileno())
-                    self._dirty = False
+                    self._synced = self.size
 
     def close(self) -> None:
-        with self._lock:
+        with self._cond:
+            while self._syncing:
+                self._cond.wait()
             if self._closed:
                 return
             self._closed = True
             self._f.flush()
             durable_sync(self._f.fileno())
+            self._synced = self.size
             self._f.close()
+            self._cond.notify_all()
 
     def __iter__(self) -> Iterator:
         return iter(self.recovered)
