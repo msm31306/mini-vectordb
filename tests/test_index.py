@@ -173,3 +173,20 @@ def test_load_rejects_truncated_file(tmp_path):
     p.write_bytes(raw[: len(raw) - 20])
     with pytest.raises(RuntimeError):
         HNSWIndex.load(str(p))
+
+
+@pytest.mark.parametrize("dim", [1, 3, 4, 15, 16, 17, 100, 129])
+@pytest.mark.parametrize("metric", ["l2", "cosine"])
+def test_simd_matches_scalar(dim, metric):
+    rng = np.random.default_rng(dim)
+    X = rng.standard_normal((300, dim)).astype(np.float32)
+    idx = HNSWIndex(dim, metric)
+    idx.add_batch(X, np.arange(300))
+    q = rng.standard_normal(dim).astype(np.float32)
+    idx.simd = True
+    i1, d1 = idx.search_exact(q, k=20)
+    idx.simd = False
+    i0, d0 = idx.search_exact(q, k=20)
+    np.testing.assert_allclose(d1, d0, rtol=1e-4, atol=1e-5)
+    ref = ((X - q) ** 2).sum(1) if metric == "l2" else 1 - (X / np.linalg.norm(X, axis=1, keepdims=True)) @ (q / np.linalg.norm(q))
+    np.testing.assert_allclose(d1, np.sort(ref)[:20], rtol=1e-4, atol=1e-5)

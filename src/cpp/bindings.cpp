@@ -70,6 +70,7 @@ static py::tuple batch(const HNSWIndex& idx, const FArr& Q, int k, F&& one) {
 
 PYBIND11_MODULE(_core, m) {
     m.doc() = "HNSW vector index written from scratch in C++";
+    m.attr("SIMD") = MVDB_SIMD;
 
     py::class_<HNSWIndex>(m, "HNSWIndex")
         .def(py::init([](int dim, const std::string& metric, int M, int ef_construction,
@@ -88,6 +89,7 @@ PYBIND11_MODULE(_core, m) {
         .def_property_readonly("ef_construction", &HNSWIndex::ef_construction)
         .def_property_readonly("max_level", &HNSWIndex::max_level)
         .def_property("simd", &HNSWIndex::simd, &HNSWIndex::set_simd)
+        .def_property("prefetch", &HNSWIndex::prefetch, &HNSWIndex::set_prefetch)
         .def("__len__", &HNSWIndex::size)
         .def("__contains__", &HNSWIndex::contains)
         .def("slots_used", &HNSWIndex::capacity_used,

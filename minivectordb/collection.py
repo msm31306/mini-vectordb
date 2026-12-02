@@ -25,6 +25,7 @@ from collections import defaultdict
 import numpy as np
 
 from . import wal as walmod
+from .wal import durable_sync
 from ._core import HNSWIndex
 
 Scalar = (str, int, float, bool)
@@ -43,14 +44,14 @@ def _write_atomic(path: str, data: bytes) -> None:
     with open(tmp, "wb") as f:
         f.write(data)
         f.flush()
-        os.fsync(f.fileno())
+        durable_sync(f.fileno())
     os.replace(tmp, path)
     _fsync_dir(os.path.dirname(path))
 
 
 def _fsync_file(path: str) -> None:
     with open(path, "rb") as f:
-        os.fsync(f.fileno())
+        durable_sync(f.fileno())
 
 
 class FilterError(ValueError):
@@ -172,7 +173,7 @@ class Collection:
             result = ids if result is None else result & ids
             if not result:
                 break
-        return np.fromiter(result or (), dtype=np.int64)
+        return np.sort(np.fromiter(result or (), dtype=np.int64))  # index wants sorted ids
 
     # ------------------------------------------------------------ public API
     def upsert(self, ids, vectors, metadatas=None) -> int:

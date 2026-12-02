@@ -5,7 +5,7 @@ from setuptools import setup
 
 flags = ["-O3", "-std=c++17", "-Wall", "-Wextra"]
 if platform.machine() in ("x86_64", "AMD64"):
-    flags.append("-mavx2")  # SIMD path on Intel/AMD (Docker, CI)
+    flags += ["-mavx2", "-mfma"]  # SIMD path on Intel/AMD (Docker, CI); needs a 2013+ CPU
 
 setup(
     ext_modules=[

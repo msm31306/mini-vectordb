@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import struct
 import threading
 import time
@@ -32,6 +33,18 @@ DELETE_BODY = struct.Struct("<q")
 MAX_RECORD = 64 << 20  # anything larger is treated as corruption
 
 FSYNC_POLICIES = ("always", "interval", "never")
+
+
+def durable_sync(fd: int) -> None:
+    """Force data to stable storage. On macOS plain fsync() only hands data to
+    the drive, which may keep it in its volatile cache; F_FULLFSYNC flushes that
+    cache too (this is what SQLite and Postgres use on macOS)."""
+    if sys.platform == "darwin":
+        import fcntl
+
+        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+    else:
+        os.fsync(fd)
 
 
 @dataclass
@@ -109,7 +122,7 @@ class WAL:
         self._f = open(path, "ab")
         if self.truncated_bytes:
             self._f.truncate(good)  # drop the torn tail
-            os.fsync(self._f.fileno())
+            durable_sync(self._f.fileno())
         self.size = good
         self.records = len(payloads)
         self._lock = threading.Lock()
@@ -128,7 +141,7 @@ class WAL:
             self._f.write(buf)
             self._f.flush()
             if self.policy == "always":
-                os.fsync(self._f.fileno())
+                durable_sync(self._f.fileno())
             else:
                 self._dirty = True
             self.size += len(buf)
@@ -139,7 +152,7 @@ class WAL:
             time.sleep(self._interval)
             with self._lock:
                 if self._dirty and not self._closed:
-                    os.fsync(self._f.fileno())
+                    durable_sync(self._f.fileno())
                     self._dirty = False
 
     def close(self) -> None:
@@ -148,7 +161,7 @@ class WAL:
                 return
             self._closed = True
             self._f.flush()
-            os.fsync(self._f.fileno())
+            durable_sync(self._f.fileno())
             self._f.close()
 
     def __iter__(self) -> Iterator:

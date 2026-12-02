@@ -5,8 +5,10 @@ namespace mvdb {
 
 inline void HNSWIndex::set_simd(bool on) {
     simd_ = on;
-    // M1: scalar kernels only. SIMD kernels are added in the optimization step.
-    dist_fn_ = metric_ == Metric::L2 ? &l2_scalar : &cos_scalar;
+    if (on)
+        dist_fn_ = metric_ == Metric::L2 ? &l2_simd : &cos_simd;
+    else
+        dist_fn_ = metric_ == Metric::L2 ? &l2_scalar : &cos_scalar;
 }
 
 namespace io {

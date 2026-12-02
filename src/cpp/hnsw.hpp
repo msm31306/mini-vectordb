@@ -79,7 +79,9 @@ public:
     int M() const { return M_; }
     int ef_construction() const { return ef_construction_; }
     bool simd() const { return simd_; }
-    void set_simd(bool on);  // defined in simd section below
+    void set_simd(bool on);  // defined in hnsw_impl.hpp
+    bool prefetch() const { return prefetch_; }
+    void set_prefetch(bool on) { prefetch_ = on; }
 
     size_t size() const {  // live vectors
         std::shared_lock lk(mu_);
@@ -134,12 +136,14 @@ public:
         if (allowed) {
             if (double(allowed->size()) <= brute_force_ratio * double(id_map_.size()))
                 return exact_locked(q.data(), k, allowed);
-            std::vector<uint8_t> ok(ext_ids_.size(), 0);
-            for (int64_t e : *allowed) {
-                auto it = id_map_.find(e);
-                if (it != id_map_.end()) ok[it->second] = 1;
-            }
-            return hnsw_locked(q.data(), k, ef, &ok);
+            // Graph path: check membership with a binary search over the sorted
+            // allowed ids. Only the few thousand nodes the walk visits pay for a
+            // check, instead of building an O(n) bitmap on every query.
+            if (std::is_sorted(allowed->begin(), allowed->end()))
+                return hnsw_locked(q.data(), k, ef, allowed);
+            std::vector<int64_t> sorted(*allowed);
+            std::sort(sorted.begin(), sorted.end());
+            return hnsw_locked(q.data(), k, ef, &sorted);
         }
         return hnsw_locked(q.data(), k, ef, nullptr);
     }
@@ -192,6 +196,7 @@ private:
     int M_, M0_, ef_construction_;
     double mult_;
     bool simd_ = true;
+    bool prefetch_ = true;
     DistFn dist_fn_ = nullptr;
     std::mt19937_64 rng_;
 
@@ -236,14 +241,14 @@ private:
     }
 
     // Greedy beam search on one layer. Returns up to `ef` best nodes as a
-    // max-heap (worst on top). Nodes with ok[i] == 0 (filtered or deleted) are
+    // max-heap (worst on top). Nodes not in `ok` (sorted external ids) or deleted are
     // still walked through but never put in the result.
     std::priority_queue<Pair> search_layer(const float* q, uint32_t ep, int ef, int level,
-                                           const std::vector<uint8_t>* ok,
+                                           const std::vector<int64_t>* ok,
                                            bool skip_deleted) const {
         auto allowed = [&](uint32_t i) {
             if (skip_deleted && deleted_[i]) return false;
-            if (ok && !(*ok)[i]) return false;
+            if (ok && !std::binary_search(ok->begin(), ok->end(), ext_ids_[i])) return false;
             return true;
         };
         VisitedList& vl = visited_list();
@@ -267,8 +272,17 @@ private:
             cand.pop();
             const uint32_t* ln = links(c, level);
             uint32_t cnt = ln[0];
+            // Graph search jumps around memory, so most vector reads are cache
+            // misses. Ask the CPU to start loading the next neighbor's vector
+            // while we compute the distance to the current one.
+            if (prefetch_ && cnt) __builtin_prefetch(vec(ln[1]));
             for (uint32_t j = 1; j <= cnt; ++j) {
                 uint32_t nb = ln[j];
+                if (prefetch_ && j < cnt) {
+                    const char* p = reinterpret_cast<const char*>(vec(ln[j + 1]));
+                    for (size_t off = 0; off < dim_ * sizeof(float); off += 64)
+                        __builtin_prefetch(p + off);
+                }
                 if (vl.visit(nb)) continue;
                 float dn = dist(q, vec(nb));
                 if (int(top.size()) < ef || dn < bound) {
@@ -386,7 +400,7 @@ private:
     }
 
     SearchResult hnsw_locked(const float* q, int k, int ef,
-                             const std::vector<uint8_t>* ok) const {
+                             const std::vector<int64_t>* ok) const {
         ef = std::max(ef, k);
         uint32_t ep = entry_;
         for (int l = max_level_; l > 0; --l) {
