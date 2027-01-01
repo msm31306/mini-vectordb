@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deleted, or just hidden?</title>
+<style>
+:root {
+  --desk: #dfe5e3;      /* clinic counter */
+  --form: #fbfcf7;      /* form stock */
+  --line: #9fb3ad;      /* printed form rules */
+  --ink: #1d2b36;
+  --soft: #52636b;
+  --carbon: #3d3a8c;    /* carbon-copy violet */
+  --stamp: #a8322a;
+  --ui: "Gill Sans", "Gill Sans MT", "Gill Sans Nova", Calibri, "Trebuchet MS", sans-serif;
+  --typed: "Courier New", Courier, "Nimbus Mono PS", monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--desk); color: var(--ink); font: 18px/1.5 var(--ui); }
+main { max-width: 1080px; margin: 0 auto; padding: 36px 24px 72px; }
+h1 { font-size: 40px; line-height: 1.1; font-weight: 600; margin: 0 0 10px; }
+.intro { max-width: 62ch; margin: 0 0 28px; }
+h2 { font-size: 22px; font-weight: 600; margin: 0 0 4px; }
+
+.paper { background: var(--form); border: 1px solid var(--line); }
+.paper header { border-bottom: 3px double var(--line); padding: 10px 18px 8px; display: flex;
+  justify-content: space-between; align-items: baseline; gap: 12px; }
+.fields { display: grid; grid-template-columns: repeat(6, 1fr); margin: 0; }
+.fields > div { padding: 6px 18px 8px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line);
+  grid-column: span 3; min-width: 0; }
+.fields > div:nth-child(2n) { border-right: 0; }
+.fields > div:nth-last-child(-n+2) { border-bottom: 0; }
+.fields label, .fields dt { display: block; font-size: 14px; color: var(--soft); }
+.fields dd { margin: 0; min-height: 28px; font: 700 18px/28px var(--typed); color: var(--carbon);
+  text-shadow: .6px .4px 1px rgba(61,58,140,.45); overflow-wrap: anywhere; }
+.fields input, .fields select { width: 100%; border: 0; background: transparent; color: var(--ink);
+  font: 700 18px/28px var(--typed); padding: 0; height: 28px; border-radius: 0; }
+.fields select { margin-left: -4px; width: calc(100% + 4px); }
+
+#original { max-width: 640px; position: relative; }
+.stamp { position: absolute; right: 26px; top: 84px; transform: rotate(-9deg); color: var(--stamp);
+  border: 4px solid; padding: 2px 14px; font: 700 30px/1.2 var(--typed); opacity: .82; pointer-events: none; }
+
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0 8px; align-items: center; }
+button { font: 600 18px/1 var(--ui); padding: 13px 20px; color: var(--ink); background: var(--form);
+  border: 2px solid var(--ink); border-radius: 3px; cursor: pointer; }
+button.next { background: var(--ink); color: #fff; }
+button:disabled { opacity: .4; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--carbon); outline-offset: 2px; }
+#status { max-width: 70ch; margin: 12px 0 28px; }
+
+.results { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+.results > section { min-width: 0; }
+.what { margin: 0 0 12px; color: var(--soft); }
+.verdict { font-size: 20px; margin: 14px 0 6px; }
+.note { margin: 0 0 14px; }
+.blank dd { color: var(--soft); text-shadow: none; }
+pre { margin: 6px 0 0; font: 14px/1.5 var(--typed); overflow-x: auto; white-space: pre; }
+pre mark { background: var(--carbon); color: #fff; }
+.file { font-size: 15px; color: var(--soft); margin: 0; }
+.limits { max-width: 70ch; margin-top: 40px; border-top: 1px solid var(--line); padding-top: 16px; }
+@media (max-width: 760px) {
+  h1 { font-size: 32px; }
+  .results { grid-template-columns: 1fr; }
+  pre { font-size: 12px; }
+}
+@media (max-width: 460px) {
+  .fields > div { grid-column: span 6; border-right: 0; border-bottom: 1px solid var(--line) !important; }
+  .fields > div:last-child { border-bottom: 0 !important; }
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>Deleted, or just hidden?</h1>
+  <p class="intro">Save a made-up patient, then delete them. A backup was copied while they were still in the
+    database. Attack that backup before and after the delete and compare what comes back.</p>
+
+  <form id="original" class="paper">
+    <header><h2>Patient record</h2><span>made-up data only</span></header>
+    <div class="fields">
+      <div><label for="first">First name</label><input id="first" value="Lomi" maxlength="30" required pattern="\S+" title="One word" autocomplete="off"></div>
+      <div><label for="last">Last name</label><input id="last" value="Dorwens" maxlength="30" required pattern="\S+" title="One word" autocomplete="off"></div>
+      <div><label for="age">Age (19 to 88)</label><input id="age" type="number" min="19" max="88" value="34" required></div>
+      <div><label for="city">City</label><select id="city"></select></div>
+      <div><label for="diagnosis">Diagnosis</label><select id="diagnosis"></select></div>
+      <div><label for="medicine">Medicine</label><select id="medicine"></select></div>
+    </div>
+    <div class="stamp" id="stamp" hidden>Deleted</div>
+  </form>
+
+  <div class="actions">
+    <button id="save" class="next">Save and back up</button>
+    <button id="attack" disabled>Attack the backup</button>
+    <button id="delete" disabled>Delete the patient</button>
+  </div>
+  <p id="status" role="status">Nothing is saved yet.</p>
+
+  <div class="results" id="results" hidden>
+    <section data-kind="plain">
+      <h2>Ordinary delete</h2>
+      <p class="what">The record is marked as deleted. Its bytes stay in every copy.</p>
+      <div class="paper"><header><strong>What the attacker reads</strong></header><dl class="fields"></dl></div>
+      <p class="verdict"></p><p class="note"></p>
+      <p class="file"></p><pre tabindex="0"></pre>
+    </section>
+    <section data-kind="erasable">
+      <h2>Delete that destroys the key</h2>
+      <p class="what">Each record has its own key. Deleting the record destroys that key.</p>
+      <div class="paper"><header><strong>What the attacker reads</strong></header><dl class="fields"></dl></div>
+      <p class="verdict"></p><p class="note"></p>
+      <p class="file"></p><pre tabindex="0"></pre>
+    </section>
+  </div>
+
+  <p class="limits">The attacker has the backup, today's keys, and knows how records are phrased and which values are
+    possible. They do not have a copy of the keys from before the delete. Anyone who copied both the data and its
+    keys back then can still read it, and no database can prevent that.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const NAMES = {first: "First name", last: "Last name", age: "Age", city: "City", diagnosis: "Diagnosis", medicine: "Medicine"};
+const PICK = {city: "Cairo", diagnosis: "epilepsy", medicine: "lamotrigine"};
+let saved = null, deleted = false;
+
+async function call(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body ?? {})});
+  const out = await r.json();
+  if (!r.ok) throw new Error(typeof out.detail === "string" ? out.detail : "Check the fields and try again.");
+  return out;
+}
+function next(id) { for (const b of ["save", "attack", "delete"]) $(b).classList.toggle("next", b === id); }
+async function busy(text, work) {
+  const was = ["save", "attack", "delete"].map(b => $(b).disabled);
+  for (const b of ["save", "attack", "delete"]) $(b).disabled = true;
+  $("status").textContent = text;
+  try { await work(); }
+  catch (e) { $("status").textContent = "That did not work: " + e.message; ["save", "attack", "delete"].forEach((b, i) => $(b).disabled = was[i]); }
+}
+function el(tag, text) { const e = document.createElement(tag); e.textContent = text; return e; }
+
+$("original").addEventListener("submit", e => { e.preventDefault(); $("save").click(); });
+$("save").onclick = () => {
+  if (!$("original").reportValidity()) return;
+  const p = Object.fromEntries(Object.keys(NAMES).map(k => [k, k === "age" ? +$(k).value : $(k).value]));
+  busy("Saving...", async () => {
+    await call("save", p);
+    saved = p; deleted = false;
+    $("stamp").hidden = $("results").hidden = true;
+    $("status").textContent = `${p.first} is saved in two databases and a backup of each was copied. Attack the backup now to see that the attack works, then delete ${p.first} and attack again.`;
+    $("save").disabled = $("attack").disabled = $("delete").disabled = false;
+    next("attack");
+  });
+};
+$("delete").onclick = () => busy("Deleting...", async () => {
+  const r = await call("delete");
+  deleted = true;
+  $("stamp").hidden = false; $("results").hidden = true;
+  const gone = !r.plain.found_after && !r.erasable.found_after;
+  $("status").textContent = gone
+    ? `Both databases now answer "not found" for ${saved.first} (ordinary delete ${r.plain.ms} ms, key-destroying delete ${r.erasable.ms} ms). Attack the same backup again.`
+    : "A database still returns the patient. That is a bug.";
+  $("save").disabled = $("attack").disabled = false;
+  next("attack");
+});
+$("attack").onclick = () => busy("Reading the backup files and working out the facts from the vector...", async () => {
+  const r = await call("attack");
+  for (const s of document.querySelectorAll("#results section")) show(s, r[s.dataset.kind]);
+  $("results").hidden = false;
+  $("status").textContent = deleted ? "Same backup, same attack, after the delete:" : "Before the delete, the attack reads both databases:";
+  $("save").disabled = $("attack").disabled = false; $("delete").disabled = deleted;
+  next(deleted ? "save" : "delete");
+});
+function show(s, r) {
+  const got = r.recovered, dl = s.querySelector("dl");
+  dl.replaceChildren(...Object.entries(NAMES).map(([k, label]) => {
+    const d = document.createElement("div");
+    d.append(el("dt", label), el("dd", got ? String(got[k]) : ""));
+    return d;
+  }));
+  s.querySelector(".paper").classList.toggle("blank", !got);
+  const right = got ? Object.keys(NAMES).filter(k => String(got[k]) === String(saved[k])).length : 0;
+  s.querySelector(".verdict").textContent = got ? `${right} of 6 facts recovered correctly.` : "Nothing recovered.";
+  s.querySelector(".note").textContent = got
+    ? "The name was read from the file. The rest was worked out from the vector."
+    : `The bytes are still in the backup, but their key no longer exists. The other ${r.others} patients in it can still be restored.`;
+  s.querySelector(".file").textContent = `This patient's bytes in the backup, ${r.file}`;
+  dump(s.querySelector("pre"), r.bytes, `${saved.first} ${saved.last}`);
+}
+function dump(pre, hex, name) {
+  const bytes = hex.match(/../g).map(h => parseInt(h, 16)), cols = 12;
+  const text = bytes.map(b => b >= 32 && b < 127 ? String.fromCharCode(b) : ".").join("");
+  const at = text.indexOf(name), hot = i => at >= 0 && i >= at && i < at + name.length;
+  pre.replaceChildren();
+  for (let i = 0; i < bytes.length; i += cols) {
+    const row = bytes.slice(i, i + cols);
+    pre.append(row.map(b => b.toString(16).padStart(2, "0")).join(" ").padEnd(cols * 3 + 1));
+    row.forEach((_, j) => pre.append(hot(i + j) ? el("mark", text[i + j]) : text[i + j]));
+    pre.append("\n");
+  }
+}
+fetch("options").then(r => r.json()).then(o => {
+  for (const k of Object.keys(PICK)) {
+    $(k).replaceChildren(...o[k].map(v => el("option", v)));
+    $(k).value = PICK[k];
+  }
+});
+</script>
+</body>
+</html>

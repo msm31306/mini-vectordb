@@ -94,6 +94,8 @@ class KeysMissing(RuntimeError):
 
 
 class Collection:
+    FORMAT = "plain"
+
     def __init__(self, path: str, dim: int | None = None, metric: str = "l2", M: int = 16,
                  ef_construction: int = 200, fsync: str = "always",
                  snapshot_wal_bytes: int = 256 << 20,
@@ -110,6 +112,8 @@ class Collection:
         if os.path.exists(cfg_path):
             with open(cfg_path) as f:
                 self.config = json.load(f)
+            if self.config.get("format", "plain") != self.FORMAT:
+                raise ValueError(f"{path} is not a {self.FORMAT} collection")
         else:
             if dim is None:
                 raise ValueError("dim is required for a new collection")

@@ -84,6 +84,8 @@ def unseal(key: bytes, p: bytes, dim: int):
 
 
 class SealedCollection(Collection):
+    FORMAT = "sealed"
+
     def __init__(self, path: str, keys_path: str, dim: int | None = None, **kw):
         cfg_path = os.path.join(path, "config.json")
         new = not os.path.exists(cfg_path)
@@ -107,7 +109,7 @@ class SealedCollection(Collection):
             raise
 
     def _new_config(self) -> dict:
-        return {"format": "sealed", "keys_id": self.keys.store_id}
+        return {"format": self.FORMAT, "keys_id": self.keys.store_id}
 
     # ------------------------------------------------------------ recovery
     def _recover(self) -> None:
