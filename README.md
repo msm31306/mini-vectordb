@@ -25,6 +25,8 @@ Researchers showed in 2026 that vectors deleted from popular vector search tools
 
 So I wrote an attack, then a fix, then ran the attack again.
 
+**[Try the demo in your browser](https://msm31306.github.io/mini-vectordb/)**: delete a made-up patient, then attack the backup. The public page replays recorded runs of the real database. [Run it locally](#run-the-attack-and-the-demo) to type your own patient.
+
 ![The demo page after deleting a patient](docs/img/demo.png)
 
 **The test.** 2,000 made-up patients are stored and a backup is taken. 100 of them are deleted through the normal API. The attacker gets the files, the backup and the current keys, and knows how records are phrased and which values are possible. This is how many of the 100 deleted patients they get right:
@@ -77,12 +79,13 @@ This is normal database behavior, not a bug, and both return no deleted record t
 - Python can hold fragments of old requests in memory until the process restarts.
 - The file the record came from, and any log that printed it, are outside the database.
 
-Try it yourself:
+### Run the attack and the demo
 
 ```bash
 pip install -r attack/requirements.txt
 uvicorn demo.app:app --port 8300        # the page above, http://127.0.0.1:8300
 python -m attack.run                    # the table above, with 12 victims
+python -m demo.record                    # rebuild the public page, docs/index.html
 ```
 
 ## Results
@@ -257,7 +260,7 @@ minivectordb/keytree.py the key store
 minivectordb/migrate.py convert a plain collection
 minivectordb/server.py  FastAPI server
 attack/                 recover deleted records from files, backups and links
-demo/                   the before/after page
+demo/                   the before/after page, and the script that records the public one
 bench/                  benchmark scripts, results, charts
 tests/                  pytest suite + C++ sanitizer stress test
 docs/PLAN.md            plan and the senior review that shaped it
