@@ -18,7 +18,8 @@ from attack.people import people
 from .app import KINDS, OTHERS, PATIENT, Demo
 
 RUNS = 10
-HEAD = """<meta name="description" content="Delete a made-up patient, then attack an old backup of the database.">
+HEAD = """<meta name="theme-color" content="#1d5b5c">
+<meta name="description" content="Delete a made-up patient, then attack an old backup of the database.">
 <meta property="og:title" content="Deleted, or just hidden?">
 <meta property="og:description" content="Delete a made-up patient, then attack an old backup of the database.">
 <meta property="og:image" content="https://msm31306.github.io/mini-vectordb/img/preview.png">
@@ -53,8 +54,10 @@ def main():
     for r in runs:
         right = {k: sum((r["after"][k]["recovered"] or {}).get(f) == v for f, v in r["patient"].items()) for k in KINDS}
         print(r["patient"]["first"], r["patient"]["last"], "facts recovered after the delete:", right)
+    results = json.loads((Path(__file__).parent.parent / "attack" / "results.json").read_text())
     today = datetime.date.today()
-    data = json.dumps({"when": f"{today.day} {today:%B %Y}", "runs": runs}, separators=(",", ":")).replace("<", "\\u003c")
+    data = json.dumps({"when": f"{today.day} {today:%B %Y}", "runs": runs,
+                       "hundred": {k: results[k]["facts_from_vector"] for k in KINDS}}, separators=(",", ":")).replace("<", "\\u003c")
     here = Path(__file__).parent
     page = (here / "index.html").read_text()
     page = page.replace("<!-- recorded -->", f"<script>window.RECORDED = {data};</script>")

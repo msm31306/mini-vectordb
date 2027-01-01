@@ -5,246 +5,357 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Deleted, or just hidden?</title>
 <style>
+@font-face { font-family: Overpass; src: url(fonts/overpass-latin-wght-normal.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Courier Prime"; src: url(fonts/courier-prime-latin-700-normal.woff2) format("woff2"); font-weight: 700; font-display: swap; }
+/* A two-part form on a clinic desk: the white sheet is the database, the yellow copy is the backup. */
 :root {
-  --desk: #dfe5e3;      /* clinic counter */
-  --form: #fbfcf7;      /* form stock */
-  --line: #9fb3ad;      /* printed form rules */
-  --ink: #1d2b36;
-  --soft: #52636b;
-  --carbon: #3d3a8c;    /* carbon-copy violet */
-  --stamp: #a8322a;
-  --ui: "Gill Sans", "Gill Sans MT", "Gill Sans Nova", Calibri, "Trebuchet MS", sans-serif;
-  --typed: "Courier New", Courier, "Nimbus Mono PS", monospace;
+  --scrub: #1d5b5c; --scrub-deep: #134446; --on-scrub: #f2f8f5; --on-scrub-soft: #c3dbd6;
+  --white-ply: #fdfefc; --copy-ply: #f7df7e; --copy-rule: #c3a63a;
+  --rule: #a9bfba; --ink: #15292b; --ink-soft: #4b6062;
+  --carbon: #35279b; --stamp: #bd2a1c;
+  --ui: Overpass, "Helvetica Neue", Arial, sans-serif; --typed: "Courier Prime", "Courier New", monospace;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--desk); color: var(--ink); font: 18px/1.5 var(--ui); }
-main { max-width: 1080px; margin: 0 auto; padding: 36px 24px 72px; }
-h1 { font-size: 40px; line-height: 1.1; font-weight: 600; margin: 0 0 10px; }
-.intro { max-width: 62ch; margin: 0 0 28px; }
-h2 { font-size: 22px; font-weight: 600; margin: 0 0 4px; }
+html { background: var(--scrub); }
+body { margin: 0; color: var(--on-scrub); font: 400 18px/1.5 var(--ui); }
+main, .more > div { max-width: 1160px; margin: 0 auto; padding: 0 32px; }
+a { color: inherit; text-underline-offset: 3px; }
+[hidden] { display: none !important; }
 
-.paper { background: var(--form); border: 1px solid var(--line); }
-.paper header { border-bottom: 3px double var(--line); padding: 10px 18px 8px; display: flex;
-  justify-content: space-between; align-items: baseline; gap: 12px; }
-.fields { display: grid; grid-template-columns: repeat(6, 1fr); margin: 0; }
-.fields > div { padding: 6px 18px 8px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line);
-  grid-column: span 3; min-width: 0; }
-.fields > div:nth-child(2n) { border-right: 0; }
-.fields > div:nth-last-child(-n+2) { border-bottom: 0; }
-.fields label, .fields dt { display: block; font-size: 14px; color: var(--soft); }
-.fields dd { margin: 0; min-height: 28px; font: 700 18px/28px var(--typed); color: var(--carbon);
-  text-shadow: .6px .4px 1px rgba(61,58,140,.45); overflow-wrap: anywhere; }
-.fields input, .fields select { width: 100%; border: 0; background: transparent; color: var(--ink);
-  font: 700 18px/28px var(--typed); padding: 0; height: 28px; border-radius: 0; }
-.fields select { margin-left: -4px; width: calc(100% + 4px); }
+.top { display: grid; grid-template-columns: 1fr auto; gap: 8px 48px; align-items: end; padding-top: 44px; }
+h1 { font-size: clamp(38px, 5.4vw, 68px); line-height: 1; font-weight: 800; letter-spacing: -.025em; margin: 0; }
+.intro { grid-column: 1; margin: 6px 0 0; max-width: 58ch; color: var(--on-scrub-soft); }
 
-#original { max-width: 640px; position: relative; }
-.stamp { position: absolute; right: 26px; top: 84px; transform: rotate(-9deg); color: var(--stamp);
-  border: 4px solid; padding: 2px 14px; font: 700 30px/1.2 var(--typed); opacity: .82; pointer-events: none; }
+/* controls */
+.desk { display: flex; align-items: center; gap: 14px 24px; margin: 26px 0 30px; flex-wrap: wrap; }
+button, select, input { font: inherit; }
+#go { font: 700 20px/1 var(--ui); padding: 17px 26px 14px; border: 0; border-radius: 6px; background: var(--copy-ply);
+  color: var(--ink); cursor: pointer; min-width: 268px; }
+#go:hover { background: #ffeb9a; }
+#go:disabled { cursor: progress; opacity: .75; }
+#status { margin: 0; flex: 1 1 320px; }
+.who { display: grid; gap: 2px; justify-self: end; }
+.who label, .who span { font-size: 15px; color: var(--on-scrub-soft); }
+.who select { background: var(--scrub-deep); color: var(--on-scrub); border: 1px solid #5f9290; border-radius: 6px;
+  padding: 10px 12px 8px; max-width: 100%; }
+:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+.edit { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-top: 24px; }
+.edit label { display: block; font-size: 15px; color: var(--on-scrub-soft); }
+.edit input, .edit select { width: 100%; height: 44px; padding: 4px 10px 0; border: 0; border-radius: 4px; background: var(--white-ply); color: var(--ink); }
 
-.pick select { font: 700 18px/1 var(--typed); color: var(--ink); background: var(--form); border: 2px solid var(--ink);
-  border-radius: 3px; padding: 9px 10px; max-width: 100%; }
-.pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-a { color: var(--carbon); }
-.fields :disabled { appearance: none; margin-left: 0; opacity: 1; -webkit-text-fill-color: var(--ink); }
-.actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0 8px; align-items: center; }
-button { font: 600 18px/1 var(--ui); padding: 13px 20px; color: var(--ink); background: var(--form);
-  border: 2px solid var(--ink); border-radius: 3px; cursor: pointer; }
-button.next { background: var(--ink); color: #fff; }
-button:disabled { opacity: .4; cursor: default; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--carbon); outline-offset: 2px; }
-#status { max-width: 70ch; margin: 12px 0 28px; }
+/* the two forms */
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 44px; }
+.side { min-width: 0; }
+.side h2 { font-size: 25px; line-height: 1.15; font-weight: 700; margin: 0; }
+.how { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; min-height: 30px; color: var(--on-scrub-soft); }
+.key { flex: none; width: 46px; height: 24px; stroke: var(--copy-ply); fill: none; stroke-width: 4.5; overflow: visible; }
+.key .bit { transition: transform .5s .25s cubic-bezier(.4,0,.8,.4), opacity .5s .35s; }
+.gone .key { stroke: #ef9d90; }
+.gone .key .bit { transform: translate(16px, 20px) rotate(38deg); opacity: 0; }
 
-.results { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
-.results > section { min-width: 0; }
-.what { margin: 0 0 12px; color: var(--soft); }
-.verdict { font-size: 20px; margin: 14px 0 6px; }
-.note { margin: 0 0 14px; }
-.blank dd { color: var(--soft); text-shadow: none; }
-pre { margin: 6px 0 0; font: 14px/1.5 var(--typed); overflow-x: auto; white-space: pre; }
-pre mark { background: var(--carbon); color: #fff; }
-.file { font-size: 15px; color: var(--soft); margin: 0; }
-.limits { max-width: 70ch; margin-top: 40px; border-top: 1px solid var(--line); padding-top: 16px; }
-@media (max-width: 760px) {
-  h1 { font-size: 32px; }
-  .results { grid-template-columns: 1fr; }
-  pre { font-size: 12px; }
+.set { position: relative; padding-bottom: 46px; }
+.ply { color: var(--ink); border-radius: 3px; }
+.ply header { display: flex; justify-content: space-between; gap: 12px; padding: 11px 18px 7px; font-weight: 700; }
+.ply header span { font-weight: 400; }
+.ply dl { margin: 0; display: grid; grid-template-columns: 1fr 1fr; }
+.ply dl > div { padding: 7px 18px 6px; border-top: 1px solid var(--line); min-width: 0; }
+.ply dl > div:nth-child(odd) { border-right: 1px solid var(--line); }
+.ply dt { font-size: 15px; line-height: 1.3; color: var(--ink-soft); }
+.ply dd { margin: 0; font: 700 21px/32px var(--typed); min-height: 32px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.copy { --line: var(--copy-rule); --ink-soft: #5d501a; position: absolute; inset: 46px 0 0 0; background: var(--copy-ply); transform: translateX(12px); transition: transform .45s .2s ease-out; }
+/* the copy is blank paper until the top sheet is gone */
+.side:not(.deleted) .copy > * { visibility: hidden; }
+.copy dd { color: var(--carbon); }
+.copy dd.noise { color: #75601c; }
+.live { --line: var(--rule); position: relative; background: var(--white-ply); box-shadow: 0 2px 0 rgba(9,40,41,.28);
+  transform-origin: 0 0; transition: transform .55s cubic-bezier(.5,0,.75,.3), opacity .4s .18s; }
+.peek { position: absolute; left: 12px; right: -12px; bottom: 0; height: 46px; padding: 13px 18px 0; color: var(--ink); font-weight: 700; transition: opacity .2s; }
+.stub { position: absolute; inset: 0 0 auto 0; height: 46px; background: var(--white-ply); color: var(--ink); padding: 11px 18px 0;
+  font-weight: 700; border-radius: 3px 3px 0 0; opacity: 0; transition: opacity .2s;
+  -webkit-mask: radial-gradient(circle at 6px 100%, transparent 3.4px, #000 3.9px) 0 0/12px 100%; mask: radial-gradient(circle at 6px 100%, transparent 3.4px, #000 3.9px) 0 0/12px 100%; }
+.stub span { font-weight: 400; }
+.stamp { position: absolute; z-index: 2; right: 14px; top: -13px; transform: rotate(-7deg); color: var(--stamp); border: 4px solid; background: var(--white-ply);
+  border-radius: 4px; font: 800 23px/1 var(--ui); padding: 9px 14px 5px; opacity: 0; }
+.deleted .live { transform: translate(-22px, -34px) rotate(-5deg); opacity: 0; pointer-events: none; visibility: hidden; transition: transform .55s cubic-bezier(.5,0,.75,.3), opacity .4s .18s, visibility 0s .6s; }
+.deleted .copy { transform: none; }
+.deleted .peek { opacity: 0; }
+.deleted .stub { opacity: 1; }
+.deleted .stamp { opacity: 1; animation: stamp .28s .55s backwards cubic-bezier(.2,.9,.3,1.2); }
+@keyframes stamp { from { opacity: 0; transform: rotate(-7deg) scale(1.9); } }
+
+.verdict { min-height: 92px; margin: 18px 0 0; }
+.verdict strong { display: block; font-size: 29px; line-height: 1.15; font-weight: 800; letter-spacing: -.01em; }
+.verdict span { color: var(--on-scrub-soft); display: block; margin-top: 4px; }
+
+/* below the demo */
+.more { background: var(--white-ply); color: var(--ink); margin-top: 44px; padding: 52px 0 64px; }
+.more h2 { font-size: 30px; line-height: 1.15; font-weight: 800; letter-spacing: -.01em; margin: 0 0 8px; }
+.more p { margin: 0 0 14px; max-width: 64ch; }
+.more a { color: var(--carbon); }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 52px 44px; }
+.more table { width: 100%; border-collapse: collapse; margin-top: 14px; }
+.more th, .more td { text-align: left; padding: 9px 0 5px; border-bottom: 1px solid var(--rule); font-weight: 400; }
+.more thead th { color: var(--ink-soft); font-size: 16px; line-height: 1.25; vertical-align: bottom; padding-right: 12px; }
+.more td { font: 800 24px/1.2 var(--ui); font-variant-numeric: tabular-nums; width: 31%; }
+.more td:last-child { color: var(--carbon); }
+.bytes { margin: 0 0 20px; }
+.bytes pre { margin: 6px 0 0; padding: 14px 16px 11px; background: var(--copy-ply); border-radius: 3px; font: 700 17px/1.45 var(--typed); white-space: pre-wrap; word-break: break-all; color: #6e5a1c; }
+.bytes mark { background: var(--carbon); color: #fff; padding: 2px 3px 0; }
+
+@media (max-width: 820px) {
+  body { font-size: 17px; }
+  main, .more > div { padding: 0 16px; }
+  .top { grid-template-columns: 1fr; padding-top: 28px; }
+  .who { justify-self: stretch; margin-top: 12px; }
+  .who select { width: 100%; }
+  .edit { grid-template-columns: 1fr 1fr; }
+  .desk { position: sticky; top: 0; z-index: 5; background: var(--scrub); margin: 10px -16px 14px; padding: 10px 16px; gap: 8px; }
+  #go { width: 100%; }
+  #status { flex-basis: 100%; font-size: 16px; line-height: 1.35; min-height: 44px; }
+  .pair { gap: 0 14px; }
+  .side { row-gap: 0; display: grid; grid-template-rows: subgrid; grid-row: span 4; }
+  .side h2 { font-size: 19px; align-self: end; }
+  .pair { scroll-margin-top: 138px; }
+  .how { font-size: 15px; line-height: 1.3; margin-bottom: 14px; align-items: flex-start; }
+  .how .key { width: 34px; height: 18px; }
+  .ply header, .ply dl > div, .stub, .peek { padding-left: 11px; padding-right: 8px; }
+  .ply header span, .stub span { display: none; }
+  .ply dl { grid-template-columns: 1fr; }
+  .ply dl > div:nth-child(odd) { border-right: 0; }
+  .ply dd { font-size: 16px; line-height: 24px; min-height: 24px; letter-spacing: -.03em; }
+  .copy { transform: translateX(5px); }
+  .peek { left: 5px; right: -5px; }
+  .stamp { font-size: 15px; border-width: 3px; padding: 6px 8px 3px; right: 5px; top: -10px; }
+  .verdict strong { font-size: 21px; }
+  .verdict span { font-size: 15px; line-height: 1.35; }
+  .cols { grid-template-columns: 1fr; }
 }
-@media (max-width: 460px) {
-  .fields > div { grid-column: span 6; border-right: 0; border-bottom: 1px solid var(--line) !important; }
-  .fields > div:last-child { border-bottom: 0 !important; }
-}
+@media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
 <main>
-  <h1>Deleted, or just hidden?</h1>
-  <p class="intro">Save a made-up patient, then delete them. A backup was copied while they were still in the
-    database. Attack that backup before and after the delete and compare what comes back.</p>
-
-  <div id="replay" hidden>
-    <p class="intro">This page replays recorded runs: every answer, guess and byte below came from the real database,
-      saved on <span id="when"></span>. To run the database itself with your own text, follow the
-      <a href="https://github.com/msm31306/mini-vectordb#run-the-attack-and-the-demo">steps in the repository</a>.</p>
-    <p class="pick"><label for="who">Choose a patient</label> <select id="who"></select></p>
-  </div>
-
-  <form id="original" class="paper">
-    <header><h2>Patient record</h2><span>made-up data only</span></header>
-    <div class="fields">
-      <div><label for="first">First name</label><input id="first" value="Lomi" maxlength="30" required pattern="\S+" title="One word" autocomplete="off"></div>
-      <div><label for="last">Last name</label><input id="last" value="Dorwens" maxlength="30" required pattern="\S+" title="One word" autocomplete="off"></div>
-      <div><label for="age">Age (19 to 88)</label><input id="age" type="number" min="19" max="88" value="34" required></div>
-      <div><label for="city">City</label><select id="city"></select></div>
-      <div><label for="diagnosis">Diagnosis</label><select id="diagnosis"></select></div>
-      <div><label for="medicine">Medicine</label><select id="medicine"></select></div>
+  <div class="top">
+    <div>
+      <h1>Deleted, or just hidden?</h1>
+      <p class="intro">This patient is stored in two vector databases, and both were backed up yesterday.
+        Delete the patient, then see what an attacker can still read in the backup.</p>
     </div>
-    <div class="stamp" id="stamp" hidden>Deleted</div>
+    <div class="who" id="pick" hidden><label for="who">Made-up patient</label><select id="who"></select>
+      <span id="replay">Recorded runs of the real database</span></div>
+  </div>
+  <form class="edit" id="edit" hidden>
+    <div><label for="first">First name</label><input id="first" value="Lomi" maxlength="30" required pattern="\S+" title="One word" autocomplete="off"></div>
+    <div><label for="last">Last name</label><input id="last" value="Dorwens" maxlength="30" required pattern="\S+" title="One word" autocomplete="off"></div>
+    <div><label for="age">Age, 19 to 88</label><input id="age" type="number" min="19" max="88" value="34" required></div>
+    <div><label for="city">City</label><select id="city"></select></div>
+    <div><label for="diagnosis">Diagnosis</label><select id="diagnosis"></select></div>
+    <div><label for="medicine">Medicine</label><select id="medicine"></select></div>
   </form>
 
-  <div class="actions">
-    <button id="save" class="next">Save and back up</button>
-    <button id="attack" disabled>Attack the backup</button>
-    <button id="delete" disabled>Delete the patient</button>
+  <div class="desk">
+    <button id="go" type="button"></button>
+    <p id="status" role="status"></p>
   </div>
-  <p id="status" role="status">Nothing is saved yet.</p>
 
-  <div class="results" id="results" hidden>
-    <section data-kind="plain">
+  <div class="pair">
+    <section class="side" data-kind="plain">
       <h2>Ordinary delete</h2>
-      <p class="what">The record is marked as deleted. Its bytes stay in every copy.</p>
-      <div class="paper"><header><strong>What the attacker reads</strong></header><dl class="fields"></dl></div>
-      <p class="verdict"></p><p class="note"></p>
-      <p class="file"></p><pre tabindex="0"></pre>
+      <p class="how">The record is marked as deleted.</p>
+      <div class="set">
+        <div class="ply copy"><header>Backup <span>made before the delete</span></header><dl></dl></div>
+        <div class="peek" aria-hidden="true">Backup</div>
+        <div class="stub">Database <span>says: not found</span></div>
+        <div class="ply live"><header>Database</header><dl></dl></div>
+        <div class="stamp" aria-hidden="true">Deleted</div>
+      </div>
+      <p class="verdict"></p>
     </section>
-    <section data-kind="erasable">
+    <section class="side" data-kind="erasable">
       <h2>Delete that destroys the key</h2>
-      <p class="what">Each record has its own key. Deleting the record destroys that key.</p>
-      <div class="paper"><header><strong>What the attacker reads</strong></header><dl class="fields"></dl></div>
-      <p class="verdict"></p><p class="note"></p>
-      <p class="file"></p><pre tabindex="0"></pre>
+      <p class="how"><svg class="key" viewBox="0 0 46 24" aria-hidden="true"><circle cx="11" cy="12" r="8"/><path d="M19 12h6"/><g class="bit"><path d="M25 12h19M35 12v8M42 12v7"/></g></svg>
+        <span id="keytext">The record is locked with its own key.</span></p>
+      <div class="set">
+        <div class="ply copy"><header>Backup <span>made before the delete</span></header><dl></dl></div>
+        <div class="peek" aria-hidden="true">Backup</div>
+        <div class="stub">Database <span>says: not found</span></div>
+        <div class="ply live"><header>Database</header><dl></dl></div>
+        <div class="stamp" aria-hidden="true">Deleted</div>
+      </div>
+      <p class="verdict"></p>
     </section>
   </div>
-
-  <p class="limits">The attacker has the backup, today's keys, and knows how records are phrased and which values are
-    possible. They do not have a copy of the keys from before the delete. Anyone who copied both the data and its
-    keys back then can still read it, and no database can prevent that.</p>
 </main>
+
+<div class="more"><div class="cols">
+  <section id="hundred" hidden>
+    <h2>The same attack on 100 deleted patients</h2>
+    <p>How many the attacker got right in an old backup:</p>
+    <table><thead><tr><th scope="col">Fact</th><th scope="col">Ordinary delete</th><th scope="col">Key destroyed</th></tr></thead><tbody></tbody></table>
+  </section>
+  <section>
+    <h2>What is in the backup file</h2>
+    <div class="bytes">After an ordinary delete, <span class="name"></span> is still written there:<pre id="b-plain"></pre></div>
+    <div class="bytes">With the key destroyed, this is all that is left:<pre id="b-erasable"></pre></div>
+  </section>
+  <section>
+    <h2>How the attacker does it</h2>
+    <p>The name is read straight from the file. The other facts come from the vector, the list of numbers that stands for the
+      record's text. The attacker runs the same public model on guesses until the numbers match.</p>
+    <p>They know how records are phrased and which values are possible. They have the backup and today's keys.</p>
+  </section>
+  <section>
+    <h2>What this does not solve</h2>
+    <p>If someone copied the keys before the delete, they can still read the record. Keys are kept apart from the data and never backed up.</p>
+    <p id="own" hidden>This page replays runs of the real database, recorded on <span id="when"></span>.
+      <a href="https://github.com/msm31306/mini-vectordb#run-the-attack-and-the-demo">Run it yourself</a> to type your own patient.</p>
+    <p><a href="https://github.com/msm31306/mini-vectordb">Code</a>, <a href="https://github.com/msm31306/mini-vectordb/blob/main/docs/DELETION.md">how the delete works</a>,
+      and <a href="https://arxiv.org/abs/2606.18497">Ghost Vectors</a>, the research paper that described the problem.</p>
+  </section>
+</div></div>
+
 <!-- recorded -->
 <script>
 const $ = id => document.getElementById(id);
 const NAMES = {first: "First name", last: "Last name", age: "Age", city: "City", diagnosis: "Diagnosis", medicine: "Medicine"};
 const PICK = {city: "Cairo", diagnosis: "epilepsy", medicine: "lamotrigine"};
-let saved = null, deleted = false;
+const sides = [...document.querySelectorAll(".side")], still = matchMedia("(prefers-reduced-motion: reduce)");
+let patient, run = null, step = "save", round = 0;  // run: the chosen recording, on the public page
 
-let run = null;  // the chosen recording, on the public page
+function el(tag, text) { const e = document.createElement(tag); e.textContent = text; return e; }
 async function call(path, body) {
-  if (run) return path === "attack" ? run[deleted ? "after" : "before"] : run[path] ?? {};
+  if (run) return path === "attack" ? run.after : run[path];
   const r = await fetch(path, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body ?? {})});
   const out = await r.json();
-  if (!r.ok) throw new Error(typeof out.detail === "string" ? out.detail : "Check the fields and try again.");
+  if (!r.ok) throw new Error(typeof out.detail === "string" ? out.detail : "check the fields and try again.");
   return out;
 }
-function next(id) { for (const b of ["save", "attack", "delete"]) $(b).classList.toggle("next", b === id); }
-async function busy(text, work) {
-  const was = ["save", "attack", "delete"].map(b => $(b).disabled);
-  for (const b of ["save", "attack", "delete"]) $(b).disabled = true;
-  $("status").textContent = text;
-  try { await work(); }
-  catch (e) { $("status").textContent = "That did not work: " + e.message; ["save", "attack", "delete"].forEach((b, i) => $(b).disabled = was[i]); }
-}
-function el(tag, text) { const e = document.createElement(tag); e.textContent = text; return e; }
-
-$("original").addEventListener("submit", e => { e.preventDefault(); $("save").click(); });
-$("save").onclick = () => {
-  if (!$("original").reportValidity()) return;
-  const p = Object.fromEntries(Object.keys(NAMES).map(k => [k, k === "age" ? +$(k).value : $(k).value]));
-  busy("Saving...", async () => {
-    await call("save", p);
-    saved = p; deleted = false;
-    $("stamp").hidden = $("results").hidden = true;
-    $("status").textContent = `${p.first} is saved in two databases and a backup of each was copied. Attack the backup now to see that the attack works, then delete ${p.first} and attack again.`;
-    $("save").disabled = $("attack").disabled = $("delete").disabled = false;
-    next("attack");
-  });
-};
-$("delete").onclick = () => busy("Deleting...", async () => {
-  const r = await call("delete");
-  deleted = true;
-  $("stamp").hidden = false; $("results").hidden = true;
-  const gone = !r.plain.found_after && !r.erasable.found_after;
-  $("status").textContent = gone
-    ? `Both databases now answer "not found" for ${saved.first} (ordinary delete ${r.plain.ms} ms, key-destroying delete ${r.erasable.ms} ms). Attack the same backup again.`
-    : "A database still returns the patient. That is a bug.";
-  $("save").disabled = $("attack").disabled = false;
-  next("attack");
-});
-$("attack").onclick = () => busy("Reading the backup files and working out the facts from the vector...", async () => {
-  const r = await call("attack");
-  for (const s of document.querySelectorAll("#results section")) show(s, r[s.dataset.kind]);
-  $("results").hidden = false;
-  $("status").textContent = deleted ? "Same backup, same attack, after the delete:" : "Before the delete, the attack reads both databases:";
-  $("save").disabled = $("attack").disabled = false; $("delete").disabled = deleted;
-  next(deleted ? "save" : "delete");
-});
-function show(s, r) {
-  const got = r.recovered, dl = s.querySelector("dl");
+function fill(dl, value) {
   dl.replaceChildren(...Object.entries(NAMES).map(([k, label]) => {
     const d = document.createElement("div");
-    d.append(el("dt", label), el("dd", got ? String(got[k]) : ""));
+    d.append(el("dt", label), el("dd", value ? String(value[k]) : ""));
     return d;
   }));
-  s.querySelector(".paper").classList.toggle("blank", !got);
-  const right = got ? Object.keys(NAMES).filter(k => String(got[k]) === String(saved[k])).length : 0;
-  s.querySelector(".verdict").textContent = got ? `${right} of 6 facts recovered correctly.` : "Nothing recovered.";
-  s.querySelector(".note").textContent = got
-    ? "The name was read from the file. The rest was worked out from the vector."
-    : `The bytes are still in the backup, but their key no longer exists. The other ${r.others} patients in it can still be restored.`;
-  s.querySelector(".file").textContent = `This patient's bytes in the backup, ${r.file}`;
-  dump(s.querySelector("pre"), r.bytes, `${saved.first} ${saved.last}`);
 }
-function dump(pre, hex, name) {
-  const bytes = hex.match(/../g).map(h => parseInt(h, 16)), cols = 12;
-  const text = bytes.map(b => b >= 32 && b < 127 ? String.fromCharCode(b) : ".").join("");
-  const at = text.indexOf(name), hot = i => at >= 0 && i >= at && i < at + name.length;
-  pre.replaceChildren();
-  for (let i = 0; i < bytes.length; i += cols) {
-    const row = bytes.slice(i, i + cols);
-    pre.append(row.map(b => b.toString(16).padStart(2, "0")).join(" ").padEnd(cols * 3 + 1));
-    row.forEach((_, j) => pre.append(hot(i + j) ? el("mark", text[i + j]) : text[i + j]));
-    pre.append("\n");
+function ready(next, label, text) { step = next; $("go").textContent = label; $("go").disabled = false; $("status").textContent = text; }
+
+function start(p) {
+  patient = p; round++;
+  for (const s of sides) {
+    s.classList.remove("deleted", "gone");
+    fill(s.querySelector(".live dl"), p);
+    fill(s.querySelector(".copy dl"), null);
+    s.querySelector(".verdict").replaceChildren();
   }
+  $("keytext").textContent = "The record is locked with its own key.";
+  for (const n of document.querySelectorAll(".name")) n.textContent = `${p.first} ${p.last}`;
 }
-if (window.RECORDED) {
-  const {when, runs} = window.RECORDED;
-  const choose = () => {
-    run = runs[$("who").value];
-    saved = null; deleted = false;
-    for (const k of Object.keys(NAMES)) {
-      if (k in PICK) $(k).replaceChildren(el("option", run.patient[k]));
-      $(k).value = run.patient[k];
-      $(k).disabled = true;
-    }
-    $("stamp").hidden = $("results").hidden = true;
-    $("save").disabled = false; $("attack").disabled = $("delete").disabled = true;
-    $("status").textContent = "Nothing is saved yet.";
-    next("save");
-  };
-  $("when").textContent = when;
-  $("who").replaceChildren(...runs.map((r, i) => {
-    const o = el("option", `${r.patient.first} ${r.patient.last}, ${r.patient.diagnosis}`);
-    o.value = i;
-    return o;
+const actions = {
+  async save() {
+    if (!$("edit").reportValidity()) return ready("save", "Save and back up", "One of the fields needs fixing.");
+    const p = Object.fromEntries(Object.keys(NAMES).map(k => [k, k === "age" ? +$(k).value : $(k).value]));
+    await call("save", p);
+    start(p);
+    ready("delete", "Delete the patient", `${p.first} is in both databases and in both backups.`);
+  },
+  async delete() {
+    const r = await call("delete");
+    if (r.plain.found_after || r.erasable.found_after) throw new Error("a database still returns the patient.");
+    for (const s of sides) s.classList.add("deleted");
+    // On a phone the forms are below the fold: bring them under the button.
+    if (innerWidth <= 820) document.querySelector(".pair").scrollIntoView({behavior: still.matches ? "auto" : "smooth"});
+    sides[1].classList.add("gone");
+    $("keytext").textContent = "The key is destroyed with the record.";
+    ready("attack", "Attack the backup", `Both databases now say that ${patient.first} does not exist. The yellow backups were made earlier.`);
+  },
+  async attack() {
+    const mine = round, r = await call("attack");
+    await Promise.all(sides.map(s => reveal(s, r[s.dataset.kind], mine)));
+    if (mine !== round) return;
+    for (const s of sides) verdict(s, r[s.dataset.kind]);
+    raw(r);
+    if (run) ready("again", "Try another patient", "Same backup, same attack. Only the key made the difference.");
+    else ready("save", "Save and back up", "Change the patient above and start again.");
+  },
+  async again() { $("who").selectedIndex = ($("who").selectedIndex + 1) % $("who").options.length; choose(); },
+};
+$("go").onclick = async () => {
+  const was = [step, $("go").textContent];
+  $("go").disabled = true;
+  if (step === "attack") $("status").textContent = "Reading the backup files and testing guesses against the vector...";
+  try { await actions[step](); }
+  catch (e) { ready(...was, "That did not work: " + e.message); }
+};
+$("edit").addEventListener("submit", e => { e.preventDefault(); if (step === "save") $("go").click(); });
+
+const text = hex => hex.match(/../g).map(h => parseInt(h, 16)).map(b => b > 32 && b < 127 ? String.fromCharCode(b) : "").join("");
+/* Both sides try to read the same form. One resolves, the other stays the bytes that are in the file. */
+function reveal(s, r, mine) {
+  const noise = text(r.bytes), cells = [...s.querySelectorAll(".copy dd")], keys = Object.keys(NAMES);
+  const n = Math.min(9, Math.floor(noise.length / cells.length));
+  const goal = cells.map((c, i) => r.recovered ? String(r.recovered[keys[i]]) : noise.slice(i * n, i * n + n));
+  const end = () => cells.forEach((c, i) => {
+    c.textContent = goal[i];
+    c.classList.toggle("noise", !r.recovered);
+    if (!r.recovered) { c.setAttribute("role", "img"); c.setAttribute("aria-label", "unreadable"); }
+  });
+  if (still.matches) { end(); return Promise.resolve(); }
+  const t0 = performance.now(), pool = "#%&@=+*?<>/$~^{}[]kQ7xR2mZ9";
+  return new Promise(done => requestAnimationFrame(function tick(t) {
+    if (mine !== round) return done();
+    const at = (t - t0) / 1500;
+    if (at >= 1) { end(); return done(); }
+    cells.forEach((c, i) => {
+      const local = Math.max(0, at * 1.9 - i * .15), fixed = Math.floor(local * goal[i].length);
+      c.classList.toggle("noise", !r.recovered || fixed < goal[i].length);
+      c.textContent = local === 0 ? "" : [...goal[i]].map((ch, j) => j < fixed && r.recovered ? ch : pool[(Math.random() * pool.length) | 0]).join("");
+    });
+    requestAnimationFrame(tick);
   }));
+}
+function verdict(s, r) {
+  const right = r.recovered ? Object.keys(NAMES).filter(k => String(r.recovered[k]) === String(patient[k])).length : 0;
+  s.querySelector(".verdict").replaceChildren(
+    el("strong", r.recovered ? `The attacker got ${right} of 6 facts right.` : "The attacker got nothing."),
+    el("span", r.recovered ? "The backup never learned about the delete."
+      : `The bytes are still there, but nothing can open them. The other ${r.others} patients in this backup still load.`));
+}
+function raw(r) {
+  const show = h => h.match(/../g).map(x => parseInt(x, 16)).map(b => b >= 32 && b < 127 ? String.fromCharCode(b) : ".").join("");
+  const name = `${patient.first} ${patient.last}`, [a, ...b] = show(r.plain.bytes).split(name);
+  $("b-plain").replaceChildren(a, ...(b.length ? [el("mark", name), b.join(name)] : []));
+  $("b-erasable").textContent = show(r.erasable.bytes);
+}
+function choose() {
+  run = window.RECORDED.runs[$("who").value];
+  start(run.patient);
+  raw(run.after);
+  ready("delete", "Delete the patient", `${patient.first} is in both databases and in both backups.`);
+}
+
+if (window.RECORDED) {
+  const {when, runs, hundred} = window.RECORDED;
+  $("when").textContent = when;
+  $("who").replaceChildren(...runs.map((r, i) => { const o = el("option", `${r.patient.first} ${r.patient.last}`); o.value = i; return o; }));
   $("who").onchange = choose;
-  $("replay").hidden = false;
+  $("hundred").querySelector("tbody").replaceChildren(...Object.entries(NAMES).map(([k, label]) => {
+    const tr = document.createElement("tr"), th = el("th", label);
+    th.scope = "row";
+    tr.append(th, el("td", hundred.plain[k]), el("td", hundred.erasable[k]));
+    return tr;
+  }));
+  $("pick").hidden = $("hundred").hidden = $("own").hidden = false;
   choose();
-} else fetch("options").then(r => r.json()).then(o => {
-  for (const k of Object.keys(PICK)) {
-    $(k).replaceChildren(...o[k].map(v => el("option", v)));
-    $(k).value = PICK[k];
-  }
-});
+} else {
+  $("edit").hidden = false;
+  document.querySelector(".intro").textContent = "Save a made-up patient in two vector databases with a backup of each. "
+    + "Then delete the patient and see what an attacker can still read in the backup.";
+  start(Object.fromEntries(Object.keys(NAMES).map(k => [k, ""])));
+  ready("save", "Save and back up", "Nothing is saved yet. Only use made-up data.");
+  fetch("options").then(r => r.json()).then(o => {
+    for (const k of Object.keys(PICK)) { $(k).replaceChildren(...o[k].map(v => el("option", v))); $(k).value = PICK[k]; }
+  });
+}
 </script>
 </body>
 </html>

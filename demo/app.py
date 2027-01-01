@@ -16,6 +16,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from attack.embed import DIM, Embedder
@@ -101,6 +102,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="mini-vectordb deletion demo", lifespan=lifespan)
+app.mount("/fonts", StaticFiles(directory=Path(__file__).parent.parent / "docs" / "fonts"))
 
 
 class Patient(BaseModel):
