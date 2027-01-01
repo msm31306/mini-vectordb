@@ -6,10 +6,14 @@
 // - Vectors live in one flat float array (row i = internal id i).
 // - Level 0 links are a flat array with stride (M0 + 1): [count, n1, n2, ...].
 //   Upper-level links are stored per node, only for nodes that have them.
-// - Deletes are tombstones: a deleted node keeps routing the graph but never
-//   appears in results. Compaction = rebuild from live vectors (done in Python).
+// - Two kinds of delete. remove() leaves a tombstone: the node keeps routing the
+//   graph but never appears in results. erase() takes the node out for real:
+//   its links are cut, its neighbors are reconnected and its vector is wiped.
+//   Compaction = rebuild from live vectors (done in Python).
 // - One reader-writer lock: many searches run at once; an insert or delete is
-//   exclusive, so it briefly blocks searches while it runs.
+//   exclusive, so it briefly blocks searches while it runs. A second lock,
+//   taken first, keeps writers apart, so erase() can plan its repairs while
+//   searches continue.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -41,6 +45,34 @@ struct SearchResult {
     std::vector<int64_t> ids;
     std::vector<float> distances;
 };
+
+// Overwrite memory in a way the compiler may not optimize away.
+inline void secure_wipe(void* p, size_t n) {
+    if (!n) return;
+    std::memset(p, 0, n);
+    __asm__ __volatile__("" : : "r"(p) : "memory");
+}
+
+// Allocator that wipes memory before freeing it. A growing std::vector copies
+// itself and frees the old block, which would leave old vectors in the heap.
+template <class T>
+struct WipingAlloc {
+    using value_type = T;
+    WipingAlloc() = default;
+    template <class U>
+    WipingAlloc(const WipingAlloc<U>&) {}
+    T* allocate(size_t n) { return std::allocator<T>().allocate(n); }
+    void deallocate(T* p, size_t n) {
+        secure_wipe(p, n * sizeof(T));
+        std::allocator<T>().deallocate(p, n);
+    }
+    template <class U>
+    bool operator==(const WipingAlloc<U>&) const { return true; }
+    template <class U>
+    bool operator!=(const WipingAlloc<U>&) const { return false; }
+};
+template <class T>
+using WipedVec = std::vector<T, WipingAlloc<T>>;
 
 // Per-thread "visited" marks. Instead of clearing an array every query we bump
 // an epoch counter; a node is visited if mark[node] == epoch.
@@ -100,8 +132,9 @@ public:
     // ---------- writes ----------
     // Insert or replace the vector stored under external id `ext`.
     void add(const float* vec, int64_t ext) {
-        std::vector<float> v(vec, vec + dim_);
+        WipedVec<float> v(vec, vec + dim_);
         if (metric_ == Metric::Cosine) normalize(v.data(), dim_);
+        std::lock_guard wl(writer_mu_);
         std::unique_lock lk(mu_);
         auto it = id_map_.find(ext);
         if (it != id_map_.end()) {  // upsert: tombstone the old copy
@@ -111,7 +144,12 @@ public:
         insert_locked(v.data(), ext);
     }
 
+    // Physically remove records, plus every tombstone left by add() or remove().
+    // Returns how many of `exts` existed.
+    size_t erase(const std::vector<int64_t>& exts);  // defined in hnsw_impl.hpp
+
     bool remove(int64_t ext) {
+        std::lock_guard wl(writer_mu_);
         std::unique_lock lk(mu_);
         auto it = id_map_.find(ext);
         if (it == id_map_.end()) return false;
@@ -181,7 +219,7 @@ public:
     }
 
     // All live (external id, stored vector) pairs, in internal-id order.
-    void export_live(std::vector<int64_t>& ids_out, std::vector<float>& vecs_out) const {
+    void export_live(std::vector<int64_t>& ids_out, WipedVec<float>& vecs_out) const {
         std::shared_lock lk(mu_);
         ids_out.clear();
         vecs_out.clear();
@@ -208,7 +246,18 @@ public:
     void save(const std::string& path) const;
     static std::unique_ptr<HNSWIndex> load(const std::string& path);
 
+    // The graph alone: no vectors and no external ids. Nodes are numbered in
+    // export_live() order, so erased slots leave no trace in it.
+    std::string graph_bytes() const;
+    // Rebuild an index from graph_bytes() plus the vectors and ids in that order.
+    static std::unique_ptr<HNSWIndex> from_graph(const std::string& graph, const float* vecs,
+                                                 const int64_t* ids, size_t n, int dim,
+                                                 Metric metric, int M, int ef_construction);
+
 private:
+    static constexpr uint8_t kTombstone = 1;  // still routes, vector still there
+    static constexpr uint8_t kErased = 2;     // empty slot: no links, vector wiped
+
     // ---- data ----
     int dim_;
     Metric metric_;
@@ -219,19 +268,22 @@ private:
     DistFn dist_fn_ = nullptr;
     std::mt19937_64 rng_;
 
-    std::vector<float> data_;            // n * dim
+    WipedVec<float> data_;               // n * dim
     std::vector<int64_t> ext_ids_;       // internal -> external
     std::vector<int32_t> levels_;        // top level of each node
-    std::vector<uint8_t> deleted_;       // tombstones
-    std::vector<uint32_t> l0_;           // n * (M0 + 1)
-    std::vector<std::vector<uint32_t>> upper_;  // per node: levels 1..L, stride M+1
+    std::vector<uint8_t> deleted_;       // 0 = live, kTombstone or kErased
+    WipedVec<uint32_t> l0_;              // n * (M0 + 1)
+    std::vector<WipedVec<uint32_t>> upper_;  // per node: levels 1..L, stride M+1
     std::unordered_map<int64_t, uint32_t> id_map_;  // live external -> internal
     int max_level_ = -1;
     uint32_t entry_ = 0;
 
     mutable std::shared_mutex mu_;
+    std::mutex writer_mu_;  // taken before mu_ by everything that changes the index
 
     // ---- helpers ----
+    void check_structure() const;  // throws if following the graph could read out of bounds
+
     const float* vec(uint32_t i) const { return data_.data() + size_t(i) * dim_; }
 
     float dist(const float* a, const float* b) const {

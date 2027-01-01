@@ -11,10 +11,11 @@ import os
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException, Path
+from fastapi import FastAPI, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from .collection import Database, FilterError
+from .sealed import SealedCollection
 
 Meta = dict[str, Any]
 Id = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]  # ids are signed 64-bit
@@ -26,12 +27,16 @@ class CreateCollection(BaseModel):
     metric: Literal["l2", "cosine"] = "l2"
     M: int = Field(16, ge=2, le=128)
     ef_construction: int = Field(200, ge=8, le=2000)
+    # True: every record has its own key and a delete destroys it, copies included.
+    # False: the plain format, where deleted data stays readable on disk.
+    erasable: bool = True
 
 
 class Item(BaseModel):
     id: Id
     vector: list[float]
     metadata: Meta | None = None
+    document: str | None = Field(None, max_length=1_000_000)  # stored with the vector, not searchable
 
 
 class Upsert(BaseModel):
@@ -56,7 +61,8 @@ db: Database | None = None
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global db
-    db = Database(os.environ.get("MVDB_DATA", "./data"), fsync=os.environ.get("MVDB_FSYNC", "always"))
+    db = Database(os.environ.get("MVDB_DATA", "./data"), fsync=os.environ.get("MVDB_FSYNC", "always"),
+                  keys_root=os.environ.get("MVDB_KEYS"))
     yield
     db.close()
 
@@ -73,13 +79,13 @@ def coll(name: str):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "collections": len(db.collections)}
+    return {"status": "ok", "collections": len(db.collections), "unreadable": sorted(db.unreadable)}
 
 
 @app.post("/collections", status_code=201)
 def create_collection(req: CreateCollection):
     try:
-        c = db.create(req.name, req.dim, req.metric, req.M, req.ef_construction)
+        c = db.create(req.name, req.dim, req.metric, req.M, req.ef_construction, req.erasable)
     except KeyError:
         raise HTTPException(409, f"collection {req.name!r} already exists")
     except ValueError as e:
@@ -99,7 +105,8 @@ def get_collection(name: str):
 
 @app.delete("/collections/{name}")
 def drop_collection(name: str):
-    coll(name)
+    if name not in db.unreadable:
+        coll(name)
     db.drop(name)
     return {"dropped": name}
 
@@ -107,9 +114,14 @@ def drop_collection(name: str):
 @app.post("/collections/{name}/upsert")
 def upsert(name: str, req: Upsert):
     c = coll(name)
+    docs = {}
+    if any(it.document is not None for it in req.items):
+        if not isinstance(c, SealedCollection):
+            raise HTTPException(422, "documents need an erasable collection")
+        docs = {"documents": [it.document for it in req.items]}
     try:
         n = c.upsert([it.id for it in req.items], [it.vector for it in req.items],
-                     [it.metadata for it in req.items])
+                     [it.metadata for it in req.items], **docs)
     except ValueError as e:
         raise HTTPException(422, str(e))
     return {"upserted": n}
@@ -128,6 +140,13 @@ def search(name: str, req: Search):
 @app.post("/collections/{name}/delete")
 def delete(name: str, req: DeleteReq):
     return {"deleted": coll(name).delete(req.ids)}
+
+
+@app.get("/collections/{name}/items")
+def list_items(name: str, after: Annotated[int | None, Query(ge=-(2**63), le=2**63 - 1)] = None,
+               limit: Annotated[int, Query(ge=1, le=1000)] = 100):
+    """Items in id order, without vectors. Pass the last id as `after` for the next page."""
+    return {"items": coll(name).page(after, limit)}
 
 
 @app.get("/collections/{name}/items/{item_id}")

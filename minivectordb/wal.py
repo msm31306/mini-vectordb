@@ -9,6 +9,8 @@ Record layout (little-endian):
 Payload:
     b"U" | i64 id | u32 meta_len | meta_json | float32[dim]   (upsert)
     b"D" | i64 id                                             (delete)
+    b"E" and b"X" are the encrypted versions, see sealed.py. This module only
+    frames them; opening them needs a key.
 
 A crash can leave a half-written last record. On open we scan the file, stop at
 the first record whose length or checksum is wrong, and cut the file there.
@@ -85,6 +87,8 @@ def decode(payload: bytes, dim: int):
         return Upsert(id_, vec, meta)
     if op == b"D":
         return Delete(DELETE_BODY.unpack_from(payload, 1)[0])
+    if op in (b"E", b"X"):
+        return payload  # sealed: the collection opens it
     raise ValueError(f"unknown WAL op {op!r}")
 
 
@@ -161,10 +165,10 @@ class WAL:
             self.records += len(payloads)
             return self.size
 
-    def sync_to(self, offset: int) -> None:
+    def sync_to(self, offset: int, force: bool = False) -> None:
         """Block until everything up to `offset` is durable (policy "always").
-        For "interval" and "never" this returns immediately."""
-        if self.policy != "always":
+        For "interval" and "never" this returns immediately, unless `force`."""
+        if self.policy != "always" and not force:
             return
         with self._cond:
             while self._synced < offset:

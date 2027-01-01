@@ -27,6 +27,7 @@ Compaction:   rebuild the graph from live vectors in the background while
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -38,6 +39,8 @@ import numpy as np
 from . import wal as walmod
 from .wal import durable_sync
 from ._core import HNSWIndex
+
+log = logging.getLogger("minivectordb")
 
 Scalar = (str, int, float, bool)
 INT64_MIN, INT64_MAX = -(2**63), 2**63 - 1
@@ -86,6 +89,10 @@ class FilterError(ValueError):
     pass
 
 
+class KeysMissing(RuntimeError):
+    """The keys of a collection are missing, were destroyed, or belong to another one."""
+
+
 class Collection:
     def __init__(self, path: str, dim: int | None = None, metric: str = "l2", M: int = 16,
                  ef_construction: int = 200, fsync: str = "always",
@@ -106,7 +113,8 @@ class Collection:
         else:
             if dim is None:
                 raise ValueError("dim is required for a new collection")
-            self.config = {"dim": dim, "metric": metric, "M": M, "ef_construction": ef_construction}
+            self.config = {"dim": dim, "metric": metric, "M": M, "ef_construction": ef_construction,
+                           **self._new_config()}
             _write_atomic(cfg_path, json.dumps(self.config).encode())
         self.dim = self.config["dim"]
         # Lock order: _wlock, then _turn, then _mlock.
@@ -121,6 +129,10 @@ class Collection:
         self._closed = False
         self._recover()
 
+    def _new_config(self) -> dict:
+        """Extra fields for config.json of a new collection."""
+        return {}
+
     # ------------------------------------------------------------ recovery
     def _new_index(self) -> HNSWIndex:
         c = self.config
@@ -133,9 +145,7 @@ class Collection:
             name = open(cur).read().strip()
             self.snap_seq = int(name.split("-")[1])
             snap = os.path.join(self.path, name)
-            self.index = HNSWIndex.load(os.path.join(snap, "index.bin"))
-            with open(os.path.join(snap, "metadata.json")) as f:
-                self.metadata = {int(k): v for k, v in json.load(f).items()}
+            self._load_snapshot(snap)
         else:
             self.index = self._new_index()
             self.metadata = {}
@@ -144,13 +154,21 @@ class Collection:
         self.wal = walmod.WAL(self._wal_path(self.snap_seq), self.dim, self.fsync)
         self.recovery = {"snapshot": self.snap_seq, "wal_records": len(self.wal.recovered),
                          "wal_torn_bytes": self.wal.truncated_bytes}
-        for rec in self.wal:
+        self._replay(self.wal)
+        self.wal.recovered = []
+        self._cleanup_stale()
+
+    def _load_snapshot(self, snap: str) -> None:
+        self.index = HNSWIndex.load(os.path.join(snap, "index.bin"))
+        with open(os.path.join(snap, "metadata.json")) as f:
+            self.metadata = {int(k): v for k, v in json.load(f).items()}
+
+    def _replay(self, records) -> None:
+        for rec in records:
             if isinstance(rec, walmod.Upsert):
                 self._apply_upsert(rec.id, rec.vector, rec.metadata)
             else:
                 self._apply_delete(rec.id)
-        self.wal.recovered = []
-        self._cleanup_stale()
 
     def _wal_path(self, seq: int) -> str:
         return os.path.join(self.path, f"wal-{seq:06d}.log")
@@ -223,14 +241,21 @@ class Collection:
         return np.sort(np.fromiter(result or (), dtype=np.int64))  # index wants sorted ids
 
     # ------------------------------------------------------------ write path
-    def _commit(self, records: list[bytes], apply):
+    def _commit(self, records, apply, logged=None, finish=None):
         """Group commit: order + log under the write lock, fsync with no lock
-        held (shared with other waiting writers), then apply in ticket order."""
+        held (shared with other waiting writers), then apply in ticket order.
+
+        `records` may be a function; it is then called under the write lock, so
+        it sees every earlier write in log order. `logged()` runs under the same
+        lock once the append worked. `finish(wal, end)` runs after the write is
+        applied and before it is acknowledged."""
         with self._wlock:
             if self._closed:
                 raise RuntimeError("collection is closed")
             wal = self.wal
-            end = wal.write(records)  # raises before a ticket exists if it fails
+            end = wal.write(records() if callable(records) else records)  # raises before a ticket exists if it fails
+            if logged is not None:
+                logged()
             with self._turn:
                 ticket = self._next_ticket
                 self._next_ticket += 1
@@ -247,6 +272,8 @@ class Collection:
                         result = apply()
             finally:
                 self._pass_turn()
+        if finish is not None:
+            finish(wal, end)
         self._maintain()
         return result
 
@@ -292,7 +319,7 @@ class Collection:
         return dead >= self.compact_min_dead and dead > self.compact_ratio * slots
 
     # ------------------------------------------------------------ public API
-    def upsert(self, ids, vectors, metadatas=None) -> int:
+    def _check_batch(self, ids, vectors, metadatas):
         vectors = np.ascontiguousarray(vectors, dtype=np.float32)
         if vectors.ndim != 2 or vectors.shape[1] != self.dim:
             raise ValueError(f"vectors must have shape (n, {self.dim})")
@@ -308,6 +335,10 @@ class Collection:
         for m in metadatas:
             if not isinstance(m, dict):
                 raise ValueError("metadata must be an object")
+        return ids, vectors, metadatas
+
+    def upsert(self, ids, vectors, metadatas=None) -> int:
+        ids, vectors, metadatas = self._check_batch(ids, vectors, metadatas)
         # encode_upsert rejects NaN/inf in metadata (ValueError) before anything is logged
         records = [walmod.encode_upsert(i, v, m) for i, v, m in zip(ids, vectors, metadatas)]
 
@@ -358,6 +389,16 @@ class Collection:
             return None
         return {"id": id_, "vector": self.index.get(id_).tolist(), "metadata": self.metadata.get(id_, {})}
 
+    def page(self, after: int | None, limit: int) -> list[dict]:
+        ids = self.index.ids()
+        if after is not None:
+            ids = ids[ids > after]
+        docs = getattr(self, "documents", {})
+        out = []
+        for i in np.sort(ids)[:limit].tolist():
+            out.append({"id": i, "metadata": self.metadata.get(i, {}), "document": docs.get(i)})
+        return out
+
     def __len__(self) -> int:
         return len(self.index)
 
@@ -383,10 +424,8 @@ class Collection:
         final = os.path.join(self.path, name)
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp)
-        self.index.save(os.path.join(tmp, "index.bin"))
-        with open(os.path.join(tmp, "metadata.json"), "w") as f:
-            json.dump({str(k): v for k, v in self.metadata.items()}, f)
-        for fn in ("index.bin", "metadata.json"):
+        self._write_snapshot(tmp)
+        for fn in os.listdir(tmp):
             _fsync_file(os.path.join(tmp, fn))
         _fsync_dir(tmp)
         os.rename(tmp, final)
@@ -399,7 +438,16 @@ class Collection:
         self._cleanup_stale()
         return seq
 
+    def _write_snapshot(self, tmp: str) -> None:
+        self.index.save(os.path.join(tmp, "index.bin"))
+        with open(os.path.join(tmp, "metadata.json"), "w") as f:
+            json.dump({str(k): v for k, v in self.metadata.items()}, f)
+
     # ------------------------------------------------------------ compaction
+    @staticmethod
+    def _settle(index: HNSWIndex) -> None:
+        """Called after a run of changes. The sealed format purges tombstones here."""
+
     def compact(self, background: bool = False) -> dict:
         """Rebuild the graph from live vectors only (drops tombstones), then snapshot.
 
@@ -420,6 +468,7 @@ class Collection:
                 fresh = self._new_index()
                 if len(ids):
                     fresh.add_batch(X, ids)
+                X.fill(0)  # a record deleted from now on must not survive in this copy
                 with self._wlock:
                     self._drain()
                     for id_, vec in self._compact_log:
@@ -427,6 +476,7 @@ class Collection:
                             fresh.remove(id_)
                         else:
                             fresh.add(vec, id_)
+                    self._settle(fresh)
                     self.index = fresh
                     self._compact_log = None
                     if not self._closed:
@@ -453,23 +503,56 @@ class Collection:
             self.wal.close()
 
 
+DROPPING = "DROPPING"  # marker file: this collection is being dropped
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class Database:
-    """A directory of collections."""
+    """A directory of collections.
 
-    def __init__(self, root: str, fsync: str = "always"):
+    New collections are erasable: every record is encrypted under its own key and
+    a delete destroys that key (see sealed.py). `erasable=False` gives the plain
+    format. Keys live in `keys_root`, by default "<root>-keys" next to the data.
+    Back up `root`. Never back up `keys_root`.
+    """
+
+    def __init__(self, root: str, fsync: str = "always", keys_root: str | None = None):
         self.root, self.fsync = root, fsync
+        self.keys_root = keys_root or os.path.abspath(root) + "-keys"
         os.makedirs(root, exist_ok=True)
         self._lock = threading.Lock()
         self.collections: dict[str, Collection] = {}
+        self.unreadable: dict[str, str] = {}  # collections whose keys are gone
         for name in sorted(os.listdir(root)):
-            if os.path.exists(os.path.join(root, name, "config.json")):
-                self.collections[name] = Collection(os.path.join(root, name), fsync=fsync)
+            path = os.path.join(root, name)
+            if os.path.exists(os.path.join(path, DROPPING)):
+                self._finish_drop(name)  # crashed in the middle of a drop
+            elif os.path.exists(os.path.join(path, "config.json")):
+                try:
+                    self.collections[name] = self._open(name)
+                except KeysMissing as e:
+                    # Happens when a backup brings back a dropped collection. The
+                    # others must still start.
+                    log.warning("collection %s cannot be read: %s", name, e)
+                    self.unreadable[name] = str(e)
+
+    def _open(self, name: str, erasable: bool | None = None, **kw) -> Collection:
+        path = os.path.join(self.root, name)
+        cfg = os.path.join(path, "config.json")
+        if os.path.exists(cfg):
+            with open(cfg) as f:
+                erasable = json.load(f).get("format") == "sealed"
+        if erasable:
+            if os.environ.get("MVDB_KEYS_MOUNT_REQUIRED") == "1" and not os.path.ismount(self.keys_root):
+                raise ValueError(f"mount a volume at {self.keys_root} first: without its keys an "
+                                 "erasable collection cannot be read again")
+            from .sealed import SealedCollection
+
+            return SealedCollection(path, os.path.join(self.keys_root, name), fsync=self.fsync, **kw)
+        return Collection(path, fsync=self.fsync, **kw)
 
     def create(self, name: str, dim: int, metric: str = "l2", M: int = 16,
-               ef_construction: int = 200) -> Collection:
+               ef_construction: int = 200, erasable: bool = True) -> Collection:
         if not NAME_RE.match(name):
             raise ValueError("collection name must match [A-Za-z0-9_-]{1,64}")
         if metric not in ("l2", "cosine"):
@@ -477,17 +560,36 @@ class Database:
         if not (1 <= dim <= 4096):
             raise ValueError("dim must be between 1 and 4096")
         with self._lock:
-            if name in self.collections:
+            if name in self.collections or name in self.unreadable:
                 raise KeyError(name)
-            c = Collection(os.path.join(self.root, name), dim, metric, M, ef_construction, self.fsync)
+            c = self._open(name, erasable, dim=dim, metric=metric, M=M, ef_construction=ef_construction)
             self.collections[name] = c
             return c
 
     def drop(self, name: str) -> None:
         with self._lock:
-            c = self.collections.pop(name)
-            c.close()
-            shutil.rmtree(c.path)
+            if name in self.unreadable:
+                del self.unreadable[name]
+            else:
+                self.collections.pop(name).close()
+            _write_atomic(os.path.join(self.root, name, DROPPING), b"")
+            self._finish_drop(name)
+
+    def _finish_drop(self, name: str) -> None:
+        """Keys first: once they are gone the data files are unreadable leftovers."""
+        from .keytree import KeyTree
+
+        path, keys = os.path.join(self.root, name), os.path.join(self.keys_root, name)
+        cfg = os.path.join(path, "config.json")
+        keys_id = None
+        if os.path.exists(cfg):
+            with open(cfg) as f:
+                keys_id = json.load(f).get("keys_id")
+        # Only this collection's own keys: a restored copy may sit next to newer ones.
+        if keys_id and KeyTree.read_id(keys) == keys_id:
+            KeyTree.wipe(keys)
+            shutil.rmtree(keys)
+        shutil.rmtree(path)
 
     def close(self) -> None:
         for c in self.collections.values():

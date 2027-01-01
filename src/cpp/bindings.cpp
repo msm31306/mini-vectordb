@@ -121,6 +121,40 @@ PYBIND11_MODULE(_core, m) {
                  return idx.remove(id);
              },
              py::arg("id"))
+        .def("erase",
+             [](HNSWIndex& idx, const IArr& ids) {
+                 std::vector<int64_t> v(ids.data(), ids.data() + ids.size());
+                 py::gil_scoped_release nogil;
+                 return idx.erase(v);
+             },
+             py::arg("ids"),
+             "Physically remove records: cut and repair links, wipe vectors. Returns how many existed.")
+        .def("graph_bytes",
+             [](const HNSWIndex& idx) {
+                 std::string g;
+                 {
+                     py::gil_scoped_release nogil;
+                     g = idx.graph_bytes();
+                 }
+                 return py::bytes(g);
+             },
+             "The links only, without vectors or ids, in export_live() order")
+        .def_static("from_graph",
+             [](const py::bytes& graph, const FArr& X, const IArr& ids, const std::string& metric,
+                int M, int efc) {
+                 if (X.ndim() != 2 || ids.ndim() != 1 || ids.shape(0) != X.shape(0))
+                     throw std::invalid_argument("vectors must be (n, dim) and ids (n,)");
+                 std::string g = graph;
+                 const float* x = X.data();
+                 const int64_t* id = ids.data();
+                 size_t n = X.shape(0);
+                 int dim = int(X.shape(1));
+                 Metric m = parse_metric(metric);
+                 py::gil_scoped_release nogil;
+                 return HNSWIndex::from_graph(g, x, id, n, dim, m, M, efc);
+             },
+             py::arg("graph"), py::arg("vectors"), py::arg("ids"), py::arg("metric"),
+             py::arg("M"), py::arg("ef_construction"))
         .def("get", [](const HNSWIndex& idx, int64_t id) {
             auto v = idx.get(id);
             py::array_t<float> out(v.size());
@@ -136,7 +170,7 @@ PYBIND11_MODULE(_core, m) {
         .def("export_live",
              [](const HNSWIndex& idx) {
                  std::vector<int64_t> ids;
-                 std::vector<float> vecs;
+                 mvdb::WipedVec<float> vecs;
                  {
                      py::gil_scoped_release nogil;
                      idx.export_live(ids, vecs);
