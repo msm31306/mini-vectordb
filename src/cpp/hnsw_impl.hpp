@@ -227,24 +227,26 @@ inline size_t HNSWIndex::erase(const std::vector<int64_t>& exts) {
     // Live nodes a victim pointed at. If the victim was their only way in, they
     // would become unreachable, so we count who still points at them (level 0).
     std::unordered_map<uint32_t, uint32_t> in_links;
+    std::vector<uint8_t> flag(dead);  // 1 = dead, 2 = counted in in_links
     for (uint32_t v : victims) {
         const uint32_t* ln = links(v, 0);
         for (uint32_t j = 1; j <= ln[0]; ++j)
-            if (!dead[ln[j]]) in_links.emplace(ln[j], 0);
+            if (!dead[ln[j]]) {
+                in_links.emplace(ln[j], 0);
+                flag[ln[j]] = 2;
+            }
     }
 
     for (uint32_t p = 0; p < n; ++p) {
         if (dead[p]) continue;
         for (int l = 0; l <= levels_[p]; ++l) {
             const uint32_t* ln = links(p, l);
-            bool hit = false;
-            for (uint32_t j = 1; j <= ln[0]; ++j) hit |= dead[ln[j]] != 0;
-            if (!hit) {
-                if (l == 0)
-                    for (uint32_t j = 1; j <= ln[0]; ++j) {
-                        auto it = in_links.find(ln[j]);
-                        if (it != in_links.end()) ++it->second;
-                    }
+            uint8_t any = 0;
+            for (uint32_t j = 1; j <= ln[0]; ++j) any |= flag[ln[j]];
+            if (!(any & 1)) {  // almost every node: nothing to repair
+                if (l == 0 && any)
+                    for (uint32_t j = 1; j <= ln[0]; ++j)
+                        if (flag[ln[j]] == 2) ++in_links[ln[j]];
                 continue;
             }
             // Walk through dead neighbors (and dead neighbors of those) to the
@@ -267,10 +269,8 @@ inline size_t HNSWIndex::erase(const std::vector<int64_t>& exts) {
             for (uint32_t x : pool_ids) pool.emplace_back(dist(vec(p), vec(x)), x);
             auto kept = select_neighbors(std::move(pool), max_links(l));
             if (l == 0)
-                for (uint32_t x : kept) {
-                    auto it = in_links.find(x);
-                    if (it != in_links.end()) ++it->second;
-                }
+                for (uint32_t x : kept)
+                    if (flag[x] == 2) ++in_links[x];
             patches.push_back({p, l, std::move(kept)});
         }
     }
