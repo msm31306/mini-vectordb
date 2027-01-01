@@ -1,0 +1,88 @@
+{
+  "people": 2000,
+  "victims": 100,
+  "random_guess_pct": {
+    "diagnosis": 5.0,
+    "medicine": 10.0,
+    "city": 6.7,
+    "first": 1.2,
+    "last": 1.2,
+    "age": 1.4
+  },
+  "plain": {
+    "api_still_returns": 0,
+    "files_after_delete": {
+      "names_readable": 100,
+      "vectors_readable": 100
+    },
+    "old_backup": {
+      "names_readable": 100,
+      "vectors_readable": 100
+    },
+    "facts_from_vector": {
+      "diagnosis": 100,
+      "medicine": 100,
+      "city": 99,
+      "first": 91,
+      "last": 91,
+      "age": 94,
+      "of": 100
+    },
+    "facts_from_links_only": {
+      "diagnosis": 98,
+      "medicine": 96,
+      "city": 48,
+      "first": 50,
+      "last": 42,
+      "age": 1,
+      "of": 100
+    },
+    "control_live_people": {
+      "diagnosis": 100,
+      "medicine": 100,
+      "city": 100,
+      "first": 88,
+      "last": 88,
+      "age": 92,
+      "of": 100
+    }
+  },
+  "erasable": {
+    "api_still_returns": 0,
+    "files_after_delete": {
+      "names_readable": 0,
+      "vectors_readable": 0
+    },
+    "old_backup": {
+      "names_readable": 0,
+      "vectors_readable": 0
+    },
+    "facts_from_vector": {
+      "diagnosis": 0,
+      "medicine": 0,
+      "city": 0,
+      "first": 0,
+      "last": 0,
+      "age": 0,
+      "of": 100
+    },
+    "facts_from_links_only": {
+      "diagnosis": 0,
+      "medicine": 0,
+      "city": 0,
+      "first": 0,
+      "last": 0,
+      "age": 0,
+      "of": 100
+    },
+    "control_live_people": {
+      "diagnosis": 100,
+      "medicine": 100,
+      "city": 100,
+      "first": 88,
+      "last": 88,
+      "age": 92,
+      "of": 100
+    }
+  }
+}

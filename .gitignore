@@ -8,3 +8,4 @@ data/
 bench/data/
 *.hdf5
 data-keys/
+.venv-others/

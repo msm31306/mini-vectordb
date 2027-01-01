@@ -1,0 +1,70 @@
+{
+  "database": "qdrant",
+  "version": "1.21.0",
+  "settings": "defaults until the vacuum is forced",
+  "platform": "Linux x86_64",
+  "records": 10000,
+  "deleted": 10,
+  "stages": [
+    {
+      "stage": "before delete",
+      "vectors": 10,
+      "names": 10,
+      "files": [
+        "chunk_0.mmap",
+        "open-1",
+        "page_0.dat"
+      ]
+    },
+    {
+      "stage": "after delete",
+      "vectors": 10,
+      "names": 10,
+      "files": [
+        "chunk_0.mmap",
+        "open-1",
+        "page_0.dat"
+      ]
+    },
+    {
+      "stage": "after 3,000 more inserts",
+      "vectors": 10,
+      "names": 10,
+      "files": [
+        "chunk_0.mmap",
+        "open-1"
+      ]
+    },
+    {
+      "stage": "after restart",
+      "vectors": 10,
+      "names": 10,
+      "files": [
+        "chunk_0.mmap",
+        "open-1"
+      ]
+    },
+    {
+      "stage": "after deleting 30% more (default vacuum)",
+      "vectors": 10,
+      "names": 10,
+      "files": [
+        "open-1"
+      ]
+    },
+    {
+      "stage": "after forcing vacuum (threshold near 0)",
+      "vectors": 10,
+      "names": 10,
+      "files": [
+        "open-1"
+      ]
+    },
+    {
+      "stage": "after 40,000 more inserts (log rolled)",
+      "vectors": 0,
+      "names": 0,
+      "files": []
+    }
+  ]
+}
