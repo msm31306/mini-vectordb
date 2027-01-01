@@ -42,6 +42,11 @@ h2 { font-size: 22px; font-weight: 600; margin: 0 0 4px; }
 .stamp { position: absolute; right: 26px; top: 84px; transform: rotate(-9deg); color: var(--stamp);
   border: 4px solid; padding: 2px 14px; font: 700 30px/1.2 var(--typed); opacity: .82; pointer-events: none; }
 
+.pick select { font: 700 18px/1 var(--typed); color: var(--ink); background: var(--form); border: 2px solid var(--ink);
+  border-radius: 3px; padding: 9px 10px; max-width: 100%; }
+.pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+a { color: var(--carbon); }
+.fields :disabled { appearance: none; opacity: 1; -webkit-text-fill-color: var(--ink); }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0 8px; align-items: center; }
 button { font: 600 18px/1 var(--ui); padding: 13px 20px; color: var(--ink); background: var(--form);
   border: 2px solid var(--ink); border-radius: 3px; cursor: pointer; }
@@ -76,6 +81,13 @@ pre mark { background: var(--carbon); color: #fff; }
   <h1>Deleted, or just hidden?</h1>
   <p class="intro">Save a made-up patient, then delete them. A backup was copied while they were still in the
     database. Attack that backup before and after the delete and compare what comes back.</p>
+
+  <div id="replay" hidden>
+    <p class="intro">This page replays recorded runs: every answer, guess and byte below came from the real database,
+      saved on <span id="when"></span>. To run the database itself with your own text, follow the
+      <a href="https://github.com/msm31306/mini-vectordb#run-the-attack-and-the-demo">steps in the repository</a>.</p>
+    <p class="pick"><label for="who">Choose a patient</label> <select id="who"></select></p>
+  </div>
 
   <form id="original" class="paper">
     <header><h2>Patient record</h2><span>made-up data only</span></header>
@@ -118,13 +130,16 @@ pre mark { background: var(--carbon); color: #fff; }
     possible. They do not have a copy of the keys from before the delete. Anyone who copied both the data and its
     keys back then can still read it, and no database can prevent that.</p>
 </main>
+<!-- recorded -->
 <script>
 const $ = id => document.getElementById(id);
 const NAMES = {first: "First name", last: "Last name", age: "Age", city: "City", diagnosis: "Diagnosis", medicine: "Medicine"};
 const PICK = {city: "Cairo", diagnosis: "epilepsy", medicine: "lamotrigine"};
 let saved = null, deleted = false;
 
+let run = null;  // the chosen recording, on the public page
 async function call(path, body) {
+  if (run) return path === "attack" ? run[deleted ? "after" : "before"] : run[path] ?? {};
   const r = await fetch(path, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body ?? {})});
   const out = await r.json();
   if (!r.ok) throw new Error(typeof out.detail === "string" ? out.detail : "Check the fields and try again.");
@@ -200,7 +215,31 @@ function dump(pre, hex, name) {
     pre.append("\n");
   }
 }
-fetch("options").then(r => r.json()).then(o => {
+if (window.RECORDED) {
+  const {when, runs} = window.RECORDED;
+  const choose = () => {
+    run = runs[$("who").value];
+    saved = null; deleted = false;
+    for (const k of Object.keys(NAMES)) {
+      if (k in PICK) $(k).replaceChildren(el("option", run.patient[k]));
+      $(k).value = run.patient[k];
+      $(k).disabled = true;
+    }
+    $("stamp").hidden = $("results").hidden = true;
+    $("save").disabled = false; $("attack").disabled = $("delete").disabled = true;
+    $("status").textContent = "Nothing is saved yet.";
+    next("save");
+  };
+  $("when").textContent = when;
+  $("who").replaceChildren(...runs.map((r, i) => {
+    const o = el("option", `${r.patient.first} ${r.patient.last}, ${r.patient.diagnosis}`);
+    o.value = i;
+    return o;
+  }));
+  $("who").onchange = choose;
+  $("replay").hidden = false;
+  choose();
+} else fetch("options").then(r => r.json()).then(o => {
   for (const k of Object.keys(PICK)) {
     $(k).replaceChildren(...o[k].map(v => el("option", v)));
     $(k).value = PICK[k];
