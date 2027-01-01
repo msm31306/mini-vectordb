@@ -3,6 +3,9 @@
     python -m minivectordb.migrate ./data docs            # keys go to ./data-keys
     python -m minivectordb.migrate ./data docs --keys /secure/keys
 
+If it is stopped halfway, run it again: it continues or starts over, and never
+leaves the collection missing.
+
 The old plaintext files are overwritten and deleted at the end. That is best
 effort: backups, freed disk blocks and SSD spare blocks from before the
 migration can still hold plaintext. Only data written afterwards is protected.
@@ -12,11 +15,13 @@ import json
 import os
 import shutil
 
-from .collection import Collection, Database
+from .collection import Collection, Database, _fsync_dir
+from .keytree import KeyTree
 from .sealed import SealedCollection
 from .wal import durable_sync
 
 BATCH = 1000
+WORK = ".migrating"  # inside the data folder, so that the renames stay on one filesystem
 
 
 def _overwrite(folder: str) -> None:
@@ -32,24 +37,16 @@ def _overwrite(folder: str) -> None:
                 durable_sync(f.fileno())
 
 
-def migrate(root: str, name: str, keys_root: str | None = None) -> int:
-    keys_root = keys_root or os.path.abspath(root) + "-keys"
-    path, work = os.path.join(root, name), os.path.abspath(root) + "-migrating"
-    new, old = os.path.join(work, name), os.path.join(work, name + ".old")
-    keys = os.path.join(keys_root, name)
-    if not os.path.exists(path) and os.path.exists(old):
-        os.rename(old, path)  # an earlier run stopped between the two renames below
-    if not os.path.exists(os.path.join(path, "config.json")):
-        raise SystemExit(f"no collection at {path}")
-    with open(os.path.join(path, "config.json")) as f:
-        if json.load(f).get("format") == SealedCollection.FORMAT:
-            raise SystemExit(f"{name} is already erasable")
+def _config(folder: str) -> dict:
+    try:
+        with open(os.path.join(folder, "config.json")) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def _copy(path: str, new: str, keys: str) -> None:
     src = Collection(path, compact_ratio=0)
-    shutil.rmtree(new, ignore_errors=True)
-    if os.path.exists(keys):
-        src.close()
-        raise SystemExit(f"{keys} already exists. If it is left over from a stopped migration, delete it "
-                         "and run this again. If not, it may hold the keys of another collection.")
     c = src.config
     dst = SealedCollection(new, keys, c["dim"], metric=c["metric"], M=c["M"],
                            ef_construction=c["ef_construction"], compact_ratio=0)
@@ -58,15 +55,47 @@ def migrate(root: str, name: str, keys_root: str | None = None) -> int:
         part = ids[i : i + BATCH].tolist()
         dst.upsert(part, X[i : i + BATCH], [src.metadata.get(j, {}) for j in part])
     dst.snapshot()
-    if len(dst) != len(src):
-        raise SystemExit(f"copied {len(dst)} of {len(src)} records, nothing was changed")
+    copied, total = len(dst), len(src)
     src.close()
     dst.close()
-    os.rename(path, old)
-    os.rename(new, path)
+    if copied != total:
+        raise SystemExit(f"copied {copied} of {total} records, nothing was changed")
+
+
+def migrate(root: str, name: str, keys_root: str | None = None) -> None:
+    keys_root = keys_root or os.path.abspath(root) + "-keys"
+    if os.environ.get("MVDB_KEYS_MOUNT_REQUIRED") == "1" and not os.path.ismount(keys_root):
+        raise SystemExit(f"mount a volume at {keys_root} first")
+    path, work = os.path.join(root, name), os.path.join(root, WORK)
+    new, old = os.path.join(work, name), os.path.join(work, name + ".old")
+    keys = os.path.join(keys_root, name)
+
+    if not os.path.exists(path) and os.path.exists(old):
+        os.rename(new, path)  # stopped between the two renames below: the copy is complete
+    cfg = _config(path)
+    if not cfg:
+        raise SystemExit(f"no collection at {path}")
+    if cfg.get("format") != SealedCollection.FORMAT:
+        keys_id = _config(new).get("keys_id")
+        if keys_id and KeyTree.read_id(keys) == keys_id:  # a copy that was stopped: start over
+            KeyTree.wipe(keys)
+            shutil.rmtree(keys)
+        shutil.rmtree(new, ignore_errors=True)
+        if os.path.exists(keys):
+            raise SystemExit(f"{keys} already exists and may hold the keys of another collection. "
+                             "If you are sure it does not, delete it and run this again.")
+        _copy(path, new, keys)
+        os.rename(path, old)
+        os.rename(new, path)
+    elif not os.path.exists(old):
+        raise SystemExit(f"{name} is already erasable")
+    # The swap must be on disk before the only other copy is destroyed.
+    _fsync_dir(work)
+    _fsync_dir(root)
     _overwrite(old)
-    shutil.rmtree(work)
-    return len(ids)
+    shutil.rmtree(old)
+    if not os.listdir(work):  # it may hold another collection's stopped migration
+        os.rmdir(work)
 
 
 def main() -> None:
@@ -75,9 +104,10 @@ def main() -> None:
     ap.add_argument("name")
     ap.add_argument("--keys", default=os.environ.get("MVDB_KEYS"))
     a = ap.parse_args()
-    n = migrate(a.data, a.name, a.keys)
-    Database(a.data, keys_root=a.keys).close()  # proves that the server can open it
-    print(f"{a.name}: {n} records are now erasable")
+    migrate(a.data, a.name, a.keys)
+    db = Database(a.data, keys_root=a.keys)  # proves that the server can open it
+    print(f"{a.name}: {len(db.collections[a.name])} records are now erasable")
+    db.close()
 
 
 if __name__ == "__main__":

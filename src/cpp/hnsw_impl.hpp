@@ -197,7 +197,7 @@ inline void HNSWIndex::check_structure() const {
 // every link list. We scan once for the whole batch, without blocking searches
 // (writer_mu_ keeps other writers out). A node that pointed at a dead node is
 // offered the dead node's own neighbors as replacements, chosen with the same
-// heuristic as an insert. Only the final patching blocks searches.
+// heuristic as an insert. Its links to live nodes stay. Only the final patching blocks searches.
 inline size_t HNSWIndex::erase(const std::vector<int64_t>& exts) {
     std::lock_guard wl(writer_mu_);
     const size_t n = ext_ids_.size();
@@ -237,6 +237,8 @@ inline size_t HNSWIndex::erase(const std::vector<int64_t>& exts) {
             }
     }
 
+    std::vector<uint32_t> seen(n, 0), walk, pool_ids;  // seen[x] == stamp: already offered
+    uint32_t stamp = 0;
     for (uint32_t p = 0; p < n; ++p) {
         if (dead[p]) continue;
         for (int l = 0; l <= levels_[p]; ++l) {
@@ -249,25 +251,51 @@ inline size_t HNSWIndex::erase(const std::vector<int64_t>& exts) {
                         if (flag[ln[j]] == 2) ++in_links[ln[j]];
                 continue;
             }
-            // Walk through dead neighbors (and dead neighbors of those) to the
-            // live nodes behind them.
-            std::vector<uint32_t> seen{p}, stack, pool_ids;
+            // Walk through dead neighbors (and dead neighbors of those), nearest
+            // first, to the live nodes behind them. Both limits keep the cost per
+            // node constant when a large cluster is deleted in one call.
+            ++stamp;
+            seen[p] = stamp;
+            walk.clear();
+            pool_ids.clear();
             auto offer = [&](uint32_t x) {
-                if (std::find(seen.begin(), seen.end(), x) != seen.end()) return;
-                seen.push_back(x);
-                (dead[x] ? stack : pool_ids).push_back(x);
+                if (seen[x] == stamp) return;
+                seen[x] = stamp;
+                (dead[x] ? walk : pool_ids).push_back(x);
             };
             for (uint32_t j = 1; j <= ln[0]; ++j) offer(ln[j]);
-            while (!stack.empty() && pool_ids.size() < 256) {
-                uint32_t d = stack.back();
-                stack.pop_back();
-                const uint32_t* dl = links(d, l);
+            for (size_t w = 0; w < walk.size() && w < 1024 && pool_ids.size() < 256; ++w) {
+                const uint32_t* dl = links(walk[w], l);
                 for (uint32_t j = 1; j <= dl[0]; ++j) offer(dl[j]);
             }
             std::vector<Pair> pool;
             pool.reserve(pool_ids.size());
             for (uint32_t x : pool_ids) pool.emplace_back(dist(vec(p), vec(x)), x);
-            auto kept = select_neighbors(std::move(pool), max_links(l));
+            if (l == 0 && pool.empty()) {
+                // No live node in reach. Rare, so find the nearest ones by scanning.
+                std::priority_queue<Pair> near;
+                for (uint32_t x = 0; x < n; ++x) {
+                    if (dead[x] || x == p) continue;
+                    float d = dist(vec(p), vec(x));
+                    if (near.size() < size_t(M0_)) near.emplace(d, x);
+                    else if (d < near.top().first) {
+                        near.pop();
+                        near.emplace(d, x);
+                    }
+                }
+                for (; !near.empty(); near.pop()) pool.push_back(near.top());
+            }
+            // Keep every live link (it may be the only way to that node) and fill
+            // the free places with the best of the others.
+            std::vector<uint32_t> kept;
+            ++stamp;
+            for (uint32_t j = 1; j <= ln[0]; ++j)
+                if (!dead[ln[j]]) {
+                    kept.push_back(ln[j]);
+                    seen[ln[j]] = stamp;
+                }
+            for (uint32_t x : select_neighbors(std::move(pool), max_links(l)))
+                if (seen[x] != stamp && kept.size() < size_t(max_links(l))) kept.push_back(x);
             if (l == 0)
                 for (uint32_t x : kept)
                     if (flag[x] == 2) ++in_links[x];
@@ -293,16 +321,39 @@ inline size_t HNSWIndex::erase(const std::vector<int64_t>& exts) {
         deleted_[v] = kErased;
     }
     // Give stranded nodes a way back in: a link from one of their own neighbors.
+    // If those are all full, one link is replaced, but never the last link that
+    // leads to some other node. That needs the in-link count of every node,
+    // which is only worked out when it comes to this.
+    std::vector<uint32_t> in_count;
     for (const auto& [q, count] : in_links) {
         if (count) continue;
         const uint32_t* ql = links(q, 0);
-        for (uint32_t j = 1; j <= ql[0]; ++j) {
+        bool done = false;
+        for (uint32_t j = 1; j <= ql[0] && !done; ++j) {
             uint32_t* nl = links(ql[j], 0);
             if (nl[0] < uint32_t(M0_)) {
                 nl[++nl[0]] = q;
-                break;
+                if (!in_count.empty()) ++in_count[q];
+                done = true;
             }
-            if (j == ql[0]) nl[nl[0]] = q;  // all full: replace a link of the last one
+        }
+        if (done) continue;
+        if (in_count.empty()) {
+            in_count.assign(n, 0);
+            for (uint32_t i = 0; i < n; ++i) {
+                const uint32_t* ln = links(i, 0);
+                for (uint32_t j = 1; j <= ln[0]; ++j) ++in_count[ln[j]];
+            }
+        }
+        for (uint32_t j = 1; j <= ql[0] && !done; ++j) {
+            uint32_t* nl = links(ql[j], 0);
+            for (uint32_t s = nl[0]; s >= 1 && !done; --s) {
+                if (in_count[nl[s]] < 2) continue;
+                --in_count[nl[s]];
+                ++in_count[q];
+                nl[s] = q;
+                done = true;
+            }
         }
     }
     if (id_map_.empty()) {

@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal
 from fastapi import FastAPI, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
-from .collection import Database, FilterError
+from .collection import Database, FilterError, KeysMissing
 from .sealed import SealedCollection
 
 Meta = dict[str, Any]
@@ -104,10 +104,16 @@ def get_collection(name: str):
 
 
 @app.delete("/collections/{name}")
-def drop_collection(name: str):
+def drop_collection(name: str, force: bool = False):
+    """409 if the keys are not there to be destroyed. `force=true` removes the data anyway."""
     if name not in db.unreadable:
         coll(name)
-    db.drop(name)
+    try:
+        db.drop(name, force)
+    except KeyError:
+        raise HTTPException(404, f"collection {name!r} not found")
+    except KeysMissing as e:
+        raise HTTPException(409, str(e))
     return {"dropped": name}
 
 

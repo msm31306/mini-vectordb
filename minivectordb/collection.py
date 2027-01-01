@@ -251,7 +251,7 @@ class Collection:
 
         `records` may be a function; it is then called under the write lock, so
         it sees every earlier write in log order. `logged()` runs under the same
-        lock once the append worked. `finish(wal, end)` runs after the write is
+        lock once the append worked. `finish()` runs after the write is
         applied and before it is acknowledged."""
         with self._wlock:
             if self._closed:
@@ -277,7 +277,7 @@ class Collection:
             finally:
                 self._pass_turn()
         if finish is not None:
-            finish(wal, end)
+            finish()
         self._maintain()
         return result
 
@@ -495,7 +495,10 @@ class Collection:
             return {"status": "started", "slots_before": before}
         return build()
 
-    def close(self) -> None:
+    def _before_close(self, save: bool) -> None:
+        pass
+
+    def close(self, save: bool = True) -> None:
         t = self._compact_thread
         if t is not None and t is not threading.current_thread():
             t.join()
@@ -504,10 +507,12 @@ class Collection:
                 return
             self._closed = True
             self._drain()
+            self._before_close(save)
             self.wal.close()
 
 
 DROPPING = "DROPPING"  # marker file: this collection is being dropped
+KEYS_GONE = b"keys destroyed\n"  # its content once the keys are destroyed
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -530,7 +535,11 @@ class Database:
         for name in sorted(os.listdir(root)):
             path = os.path.join(root, name)
             if os.path.exists(os.path.join(path, DROPPING)):
-                self._finish_drop(name)  # crashed in the middle of a drop
+                try:
+                    self._finish_drop(name)  # crashed in the middle of a drop
+                except KeysMissing as e:
+                    log.warning("drop of collection %s is not finished: %s", name, e)
+                    self.unreadable[name] = str(e)
             elif os.path.exists(os.path.join(path, "config.json")):
                 try:
                     self.collections[name] = self._open(name)
@@ -570,29 +579,68 @@ class Database:
             self.collections[name] = c
             return c
 
-    def drop(self, name: str) -> None:
+    def drop(self, name: str, force: bool = False) -> None:
+        """Raises KeysMissing if the keys are not in `keys_root`, because then they
+        cannot be destroyed. `force` removes the data anyway."""
         with self._lock:
-            if name in self.unreadable:
-                del self.unreadable[name]
-            else:
-                self.collections.pop(name).close()
-            _write_atomic(os.path.join(self.root, name, DROPPING), b"")
-            self._finish_drop(name)
+            c = self.collections.get(name)
+            if c is None and name not in self.unreadable:
+                raise KeyError(name)
+            if c is not None:
+                c.close(save=False)  # no snapshot: the disk may be full
+            marker = os.path.join(self.root, name, DROPPING)
+            if not os.path.exists(marker):
+                if c is None and not force:
+                    self._own_keys(name)  # before the marker: the data may be all that is left
+                _write_atomic(marker, b"")
+            if c is not None:
+                del self.collections[name]
+                self.unreadable[name] = "it is being dropped"
+            self._finish_drop(name, force)
+            del self.unreadable[name]
 
-    def _finish_drop(self, name: str) -> None:
-        """Keys first: once they are gone the data files are unreadable leftovers."""
+    def _own_keys(self, name: str) -> str | None:
+        """The key folder of this collection, or None if it never had one. Never the
+        keys of another collection: a restored copy may sit next to newer ones."""
         from .keytree import KeyTree
 
-        path, keys = os.path.join(self.root, name), os.path.join(self.keys_root, name)
-        cfg = os.path.join(path, "config.json")
+        cfg, keys = os.path.join(self.root, name, "config.json"), os.path.join(self.keys_root, name)
         keys_id = None
         if os.path.exists(cfg):
             with open(cfg) as f:
                 keys_id = json.load(f).get("keys_id")
-        # Only this collection's own keys: a restored copy may sit next to newer ones.
-        if keys_id and KeyTree.read_id(keys) == keys_id:
-            KeyTree.wipe(keys)
-            shutil.rmtree(keys)
+        if keys_id is None:
+            return None
+        if KeyTree.read_id(keys) == keys_id or KeyTree.is_wiped(keys):
+            return keys
+        raise KeysMissing(f"the keys of {name} are not at {keys}, so they cannot be destroyed. If they are "
+                          "stored somewhere else, put them back. If they are already gone, force the drop.")
+
+    def _finish_drop(self, name: str, force: bool = False) -> None:
+        """Keys first: once they are gone the data files are unreadable leftovers."""
+        from .keytree import KeyTree
+
+        path = os.path.join(self.root, name)
+        marker = os.path.join(path, DROPPING)
+        with open(marker, "rb") as f:
+            keys_gone = f.read() == KEYS_GONE
+        if not keys_gone:
+            try:
+                keys = self._own_keys(name)
+            except KeysMissing:
+                if not force:
+                    raise
+                keys = None
+            if keys:
+                KeyTree.wipe(keys)
+            _write_atomic(marker, KEYS_GONE)
+            if keys:
+                shutil.rmtree(keys)
+        for entry in os.listdir(path):  # the marker goes last, or a crash leaves half a collection
+            if entry != DROPPING:
+                p = os.path.join(path, entry)
+                shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+        _fsync_dir(path)
         shutil.rmtree(path)
 
     def close(self) -> None:
