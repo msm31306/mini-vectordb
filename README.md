@@ -27,7 +27,7 @@ So I wrote an attack, then a fix, then ran the attack again.
 
 **[Try the demo in your browser](https://msm31306.github.io/mini-vectordb/)**: delete a made-up patient, then attack the backup. The public page replays recorded runs of the real database. [Run it locally](#run-the-attack-and-the-demo) to type your own patient.
 
-![The demo page after deleting a patient](docs/img/demo.png)
+![The demo after the attack: six facts read from an old backup on the left, none on the right](docs/img/demo.png)
 
 **The test.** 2,000 made-up patients are stored and a backup is taken. 100 of them are deleted through the normal API. The attacker gets the files, the backup and the current keys, and knows how records are phrased and which values are possible. This is how many of the 100 deleted patients they get right:
 
