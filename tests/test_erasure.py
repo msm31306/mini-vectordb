@@ -323,7 +323,10 @@ def test_drop_then_restore_does_not_block_others(tmp_path):
     assert list(db.collections) == ["b"] and list(db.unreadable) == ["a"]
     with pytest.raises(KeyError):
         db.create("a", D)
-    db.drop("a")
+    with pytest.raises(KeysMissing):  # nothing to destroy: the user has to confirm
+        db.drop("a")
+    assert list(db.unreadable) == ["a"] and (tmp_path / "db" / "a" / "config.json").exists()
+    db.drop("a", force=True)
     db.create("a", D)
     db.close()
 
@@ -335,6 +338,157 @@ def test_crash_during_drop_is_finished_on_start(tmp_path):
     (tmp_path / "db" / "a" / "DROPPING").touch()
     db = Database(str(tmp_path / "db"))
     assert not db.collections and not (tmp_path / "db" / "a").exists()
+
+
+def test_drop_waits_for_the_right_key_folder(tmp_path):
+    db = Database(str(tmp_path / "db"))
+    db.create("a", D).upsert([1], vecs(1))
+    db.close()
+    (tmp_path / "db" / "a" / "DROPPING").touch()
+    os.rename(tmp_path / "db-keys", tmp_path / "elsewhere")  # the key volume is not mounted
+    db = Database(str(tmp_path / "db"))
+    assert list(db.unreadable) == ["a"] and (tmp_path / "db" / "a" / "config.json").exists()
+    db.close()
+    shutil.rmtree(tmp_path / "db-keys", ignore_errors=True)
+    os.rename(tmp_path / "elsewhere", tmp_path / "db-keys")
+    db = Database(str(tmp_path / "db"))
+    assert not db.unreadable and not (tmp_path / "db" / "a").exists()
+    assert not (tmp_path / "db-keys" / "a").exists()
+
+
+def test_name_is_usable_after_a_crash_between_wiping_and_removing_keys(tmp_path):
+    db = Database(str(tmp_path / "db"))
+    db.create("a", D).upsert([1], vecs(1))
+    db.close()
+    (tmp_path / "db" / "a" / "DROPPING").touch()
+    KeyTree.wipe(str(tmp_path / "db-keys" / "a"))
+    db = Database(str(tmp_path / "db"))
+    assert not (tmp_path / "db-keys" / "a").exists()
+    db.create("a", D)
+    db.close()
+    # Same leftovers, but the data folder is already gone.
+    KeyTree.wipe(str(tmp_path / "db-keys" / "a"))
+    shutil.rmtree(tmp_path / "db" / "a")
+    db = Database(str(tmp_path / "db"))
+    db.create("a", D).upsert([1], vecs(1))
+    db.close()
+    assert len(Database(str(tmp_path / "db")).collections["a"]) == 1
+
+
+def test_drop_needs_no_disk_space_for_a_snapshot(tmp_path, monkeypatch):
+    db = Database(str(tmp_path / "db"))
+    c = db.create("a", D)
+    c.upsert([1, 2], vecs(2))
+    c.snapshot()
+    c.delete([1])
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(c, "_write_snapshot", full)
+    db.drop("a")
+    assert not (tmp_path / "db" / "a").exists() and not (tmp_path / "db-keys" / "a").exists()
+
+
+# ------------------------------------------------------------------ unfinished deletes
+def fail_key_writes(monkeypatch):
+    def boom(*_):
+        raise OSError(5, "I/O error")
+
+    monkeypatch.setattr(keytree, "_pwrite", boom)
+
+
+def test_delete_in_the_log_also_removes_an_older_version_after_a_crash(tmp_path):
+    c = make(tmp_path, 5)
+    first = c._slots[3]
+    c._destroy = lambda: None  # a crash before the key of the first version is destroyed
+    c.upsert([3], vecs(1, 9))
+    second = c._slots[3]
+    c.delete([3])
+    c.keys.destroy([second])   # only the newer key went
+    crash(c)
+    c = reopen(tmp_path)
+    assert c.get(3) is None and len(c) == 4
+    assert c.keys.key(first) is None
+    c.snapshot()
+    c.close()
+
+
+def test_failed_key_write_is_never_reported_as_deleted(tmp_path, monkeypatch):
+    c = make(tmp_path, 20)
+    backup = tmp_path / "backup"
+    shutil.copytree(tmp_path / "data", backup)
+    fail_key_writes(monkeypatch)
+    with pytest.raises(OSError):
+        c.delete([7])
+    monkeypatch.undo()
+    for _ in range(2):  # retries must not say "already gone"
+        with pytest.raises(KeyStoreError):
+            c.delete([7])
+    with pytest.raises(KeyStoreError):  # a snapshot would drop the log that remembers the delete
+        c.snapshot()
+    c.close()
+    c = reopen(tmp_path)
+    assert c.get(7) is None and c.delete([7]) == 0
+    assert 7 not in {r[0] for r in openable(backup, c.keys)}
+    c.close()
+
+
+def test_snapshot_destroys_keys_of_deletes_that_are_still_running(tmp_path):
+    c = make(tmp_path, 20)
+    slots = [c._slots[4], c._slots[5]]
+    real, c._destroy = c._destroy, lambda: None  # the deleting thread stops before it destroys the key
+    c.delete([4])
+    c.upsert([5], vecs(1, 3))
+    c._destroy = real
+    c.snapshot()
+    crash(c)
+    c = reopen(tmp_path)
+    assert [c.keys.key(s) for s in slots] == [None, None] and c.get(4) is None
+    c.close()
+
+
+def test_second_delete_waits_for_the_first(tmp_path, monkeypatch):
+    c = make(tmp_path, 20)
+    slot = c._slots[6]
+    started, go = threading.Event(), threading.Event()
+    real = keytree.KeyTree.destroy
+
+    def slow(self, slots):
+        started.set()
+        go.wait(10)
+        return real(self, slots)
+
+    monkeypatch.setattr(keytree.KeyTree, "destroy", slow)
+    a = threading.Thread(target=c.delete, args=([6],))
+    a.start()
+    assert started.wait(10)
+    seen = []
+    b = threading.Thread(target=lambda: seen.append((c.delete([6]), c.keys.key(slot))))
+    b.start()
+    b.join(0.3)
+    assert b.is_alive()
+    go.set()
+    a.join(10)
+    b.join(10)
+    assert seen == [(0, None)]
+    c.close()
+
+
+def test_oversized_record_is_refused(tmp_path, monkeypatch):
+    from minivectordb import wal
+
+    monkeypatch.setattr(wal, "MAX_RECORD", 10_000)
+    monkeypatch.setattr(sealed, "DELETE_MAX", 100)
+    c = make(tmp_path, 300)
+    with pytest.raises(ValueError):
+        c.upsert([1], vecs(1), documents=["x" * 20_000])
+    c.upsert([1000], vecs(1))
+    assert c.delete(range(300)) == 300  # split over several log records
+    crash(c)
+    c = reopen(tmp_path)
+    assert len(c) == 1 and c.get(1000) is not None
+    c.close()
 
 
 # ------------------------------------------------------------------ index
@@ -385,6 +539,50 @@ def test_replaced_vector_is_purged_and_graph_round_trips():
     assert idx.search(X[0], 1)[0][0] == 1
 
 
+def linked_nodes(idx):
+    """Nodes that at least one level-0 link points at."""
+    g = np.frombuffer(idx.graph_bytes(), "<u4")
+    pos, out = 3, set()
+    for _ in range(g[0]):
+        level, pos = int(g[pos]), pos + 1
+        for lv in range(level + 1):
+            k = int(g[pos])
+            if lv == 0:
+                out.update(g[pos + 1 : pos + 1 + k].tolist())
+            pos += 1 + k
+    return out
+
+
+@pytest.mark.parametrize("keep", [8, 200])
+def test_erase_never_cuts_off_a_survivor(keep):
+    """Delete most of some tight clusters. A record that others linked to before must still have a link."""
+    rng = np.random.default_rng(5)
+    centers = rng.standard_normal((12, D)) * 20
+    X = (np.repeat(centers, 400, 0) + rng.standard_normal((4800, D)) * 0.05).astype(np.float32)
+    idx = _core.HNSWIndex(D, "l2", M=4, ef_construction=40)
+    idx.add_batch(X, np.arange(4800))
+    before = linked_nodes(idx)
+    idx.erase([i for i in range(4800) if i // 400 < 6 and i % 400 >= keep])
+    after = linked_nodes(idx)
+    renumbered = {old: new for new, old in enumerate(np.sort(idx.ids()).tolist())}
+    lost = [i for i in before if i in renumbered and renumbered[i] not in after]
+    assert lost == []
+
+
+def test_deleting_a_large_cluster_at_once_is_fast():
+    import time
+
+    rng = np.random.default_rng(6)
+    X = rng.standard_normal((12_000, D)).astype(np.float32)
+    X[:10_000] *= 0.01
+    idx = _core.HNSWIndex(D, "l2", M=8, ef_construction=40)
+    idx.add_batch(X, np.arange(12_000))
+    t = time.perf_counter()
+    idx.erase(list(range(10_000)))
+    assert time.perf_counter() - t < 5
+    assert len(idx) == 2000
+
+
 # ------------------------------------------------------------------ migration and API
 def test_migrate_plain_collection(tmp_path):
     from minivectordb.migrate import migrate
@@ -398,7 +596,8 @@ def test_migrate_plain_collection(tmp_path):
     want = [h["id"] for h in c.search(X[0], k=5)]
     db.close()
     assert NAME.encode() in blobs(root)
-    assert migrate(root, "old") == 49
+    migrate(root, "old")
+    assert not (tmp_path / "db" / ".migrating").exists()
     assert NAME.encode() not in blobs(tmp_path)
     db = Database(root)
     c = db.collections["old"]
@@ -407,6 +606,45 @@ def test_migrate_plain_collection(tmp_path):
     db.close()
     with pytest.raises(SystemExit):
         migrate(root, "old")
+
+
+@pytest.mark.parametrize("stop_at", ["copy", "first rename", "second rename", "overwrite"])
+def test_stopped_migration_can_be_run_again(tmp_path, monkeypatch, stop_at):
+    from minivectordb import migrate as m
+
+    root = str(tmp_path / "db")
+    db = Database(root)
+    for name in ("a", "b"):
+        db.create(name, D, erasable=False).upsert([1, 2], vecs(2), [{"name": NAME}] * 2)
+    db.close()
+    renames = {"n": 0}
+    real_rename = os.rename
+
+    def rename(src, dst):
+        if ".migrating" in src + dst and ".tmp" not in src:
+            renames["n"] += 1
+            if renames["n"] == {"first rename": 1, "second rename": 2}.get(stop_at):
+                raise Crash
+        real_rename(src, dst)
+
+    def stop(*_):
+        raise Crash
+
+    monkeypatch.setattr(os, "rename", rename)
+    if stop_at == "copy":
+        monkeypatch.setattr(SealedCollection, "snapshot", stop)
+    if stop_at == "overwrite":
+        monkeypatch.setattr(m, "_overwrite", stop)
+    with pytest.raises(Crash):
+        m.migrate(root, "a")
+    monkeypatch.undo()
+    m.migrate(root, "b")  # must leave the unfinished one alone
+    m.migrate(root, "a")
+    assert NAME.encode() not in blobs(tmp_path)
+    assert not (tmp_path / "db" / ".migrating").exists()
+    db = Database(root)
+    assert {n: len(c) for n, c in db.collections.items()} == {"a": 2, "b": 2}
+    db.close()
 
 
 def test_api(tmp_path, monkeypatch):

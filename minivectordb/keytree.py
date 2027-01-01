@@ -127,9 +127,10 @@ class KeyTree:
         slots = [_Root.unpack(os.pread(self._rfd, ROOT_SLOT, i * ROOT_SLOT)) for i in (0, 1)]
         live = [i for i in (0, 1) if slots[i]]
         if not live:
-            # An empty root.bin is a crash during creation. Anything else is a destroyed store.
-            if not create or os.fstat(self._pfd).st_size:
+            if not create:
                 raise KeysMissing(f"the keys at {self.path} were destroyed")
+            # Leftovers of a crash during creation or during a drop: nothing can open them.
+            os.ftruncate(self._pfd, 0)
             _pwrite(self._rfd, bytes(2 * ROOT_SLOT), 0)
             self._slot = 1
             self._npages = 0
@@ -241,6 +242,13 @@ class KeyTree:
             k = bytes(leaf[off : off + KEY])
             return None if k == EMPTY else k
 
+    def destroyed(self, slots) -> bool:
+        """True if the keys of all `slots` are gone from the disk, not only from memory."""
+        with self._lock:
+            if self._failed:
+                raise KeyStoreError("an earlier key write failed; restart to recover")
+            return all(self.key(s) is None for s in slots)
+
     def allocate(self, n: int) -> list[int]:
         """Hand out `n` new slots. Their keys are already on disk when this returns."""
         with self._lock:
@@ -284,6 +292,14 @@ class KeyTree:
         except FileNotFoundError:
             return None
         return next((r.store_id.hex() for r in roots if r), None)
+
+    @staticmethod
+    def is_wiped(path: str) -> bool:
+        try:
+            with open(os.path.join(path, "root.bin"), "rb") as f:
+                return not any(f.read())
+        except FileNotFoundError:
+            return False
 
     @staticmethod
     def wipe(path: str) -> None:

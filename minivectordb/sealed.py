@@ -49,7 +49,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import wal as walmod
 from ._core import HNSWIndex
-from .collection import Collection, KeysMissing, _check_id
+from .collection import Collection, KeysMissing, _check_id, log
 from .keytree import KeyTree
 
 HEAD = struct.Struct("<cQQ12s")
@@ -57,6 +57,7 @@ BODY = struct.Struct("<qII")
 NONE = 2**64 - 1
 RECORDS_MAGIC = b"MVDBREC1"
 GRAPH_CHUNK = 64 << 20
+DELETE_MAX = 1 << 20  # slots per log record
 
 
 def seal(key: bytes, slot: int, id_: int, vec: np.ndarray, meta: dict, doc: str | None) -> tuple:
@@ -99,7 +100,7 @@ class SealedCollection(Collection):
                         raise KeysMissing(f"the keys at {keys_path} belong to another collection")
             self.documents: dict[int, str] = {}
             self._slots: dict[int, int] = {}  # id -> slot of its newest logged version
-            self._doomed: set[int] = set()    # applied, key not destroyed yet
+            self._doomed: set[int] = set()    # delete or replacement logged, key not destroyed yet
             self._shred = threading.Condition(threading.Lock())
             self._shredding = False
             self._saved_graph_key = b""       # key the graph.bin on disk was sealed with
@@ -208,6 +209,12 @@ class SealedCollection(Collection):
                 self._doomed.add(replaced)
             rec = self._open_record(p)
             if rec is None:
+                # This version is deleted, so the one it replaced must go as well,
+                # even if the crash came before that older key was destroyed.
+                old = ids.pop(replaced, None)
+                if old is not None:
+                    del self._slots[old]
+                    self._apply_deletes([old])
                 continue
             id_ = rec[0]
             ids.pop(self._slots.get(id_), None)
@@ -240,30 +247,29 @@ class SealedCollection(Collection):
         return self.index.erase(ids) if ids else 0
 
     # ------------------------------------------------------------ destroying keys
-    def _finish(self, doomed: list[int]):
-        def finish(wal, end: int) -> None:
-            if doomed:
-                wal.sync_to(end, force=True)
-                self._destroy(doomed)
-
-        return finish
-
-    def _destroy(self, slots=()) -> None:
-        """Destroy the keys of `slots` and of everything else that is waiting.
-        Like group commit: one thread does it for all, the others wait."""
+    def _doom(self, slots: list[int]) -> None:
+        """Called under the write lock, together with the log append. A snapshot
+        drops the log, so it has to see every logged delete here."""
         with self._shred:
             self._doomed.update(slots)
+
+    def _destroy(self) -> None:
+        """Return once every key that was waiting to be destroyed is gone.
+        Like group commit: one thread does it for all, the others wait."""
+        with self._shred:
             mine = set(self._doomed)
             while mine & self._doomed:
                 if self._shredding:
                     self._shred.wait()
                     continue
                 batch = set(self._doomed)
+                wal = self.wal  # holds the log records of the batch: snapshots wait for us
                 self._shredding = True
                 self._shred.release()
                 done = False
                 try:
-                    if any(self.keys.key(s) is not None for s in batch):
+                    wal.sync_to(wal.size, force=True)
+                    if not self.keys.destroyed(batch):
                         self.keys.destroy(batch)
                     done = True
                 finally:
@@ -307,10 +313,15 @@ class SealedCollection(Collection):
                 self._settle(self.index)
             return len(ids)
 
-        return self._commit(records, apply, lambda: self._slots.update(newest), self._finish(doomed))
+        def logged():
+            self._slots.update(newest)
+            self._doom(doomed)
+
+        return self._commit(records, apply, logged, lambda: self._destroy() if doomed else None)
 
     def delete(self, ids) -> int:
-        """Returns how many of `ids` existed. When this returns they are unrecoverable."""
+        """Returns how many of `ids` existed. When this returns they are unrecoverable,
+        also if an earlier delete of the same ids failed halfway or is still running."""
         ids = list(dict.fromkeys(_check_id(i) for i in ids))
         doomed: list[int] = []
         present: list[int] = []
@@ -321,13 +332,15 @@ class SealedCollection(Collection):
                 if slot is not None:
                     present.append(i)
                     doomed.append(slot)
-            return [b"X" + struct.pack(f"<{len(doomed)}Q", *doomed)] if doomed else []
+            parts = [doomed[i : i + DELETE_MAX] for i in range(0, len(doomed), DELETE_MAX)]
+            return [b"X" + struct.pack(f"<{len(p)}Q", *p) for p in parts]
 
         def logged():
             for i in present:
                 del self._slots[i]
+            self._doom(doomed)
 
-        return self._commit(records, lambda: self._apply_deletes(present), logged, self._finish(doomed))
+        return self._commit(records, lambda: self._apply_deletes(present), logged, self._destroy)
 
     def get(self, id_: int):
         item = super().get(id_)
@@ -363,17 +376,19 @@ class SealedCollection(Collection):
                 f.write(struct.pack("<12sI", nonce, len(ct)) + ct)
         self._saved_graph_key = key
 
-    def close(self) -> None:
-        t = self._compact_thread
-        if t is not None and t is not threading.current_thread():
-            t.join()
-        with self._wlock:
-            if self._closed:
-                return
-            self._drain()
+    def _before_close(self, save: bool) -> None:
+        if not save:
+            return
+        try:
+            self._destroy()
             # A delete made the saved graph unreadable. Save a new one, so the
             # next start does not have to rebuild it.
             if self.snap_seq and self._saved_graph_key != self.keys.graph_key:
                 self._snapshot_locked()
-        super().close()
+        except (OSError, RuntimeError):
+            # Nothing is lost: the log still says which keys must go.
+            log.exception("%s: closing without a fresh snapshot, the next start finishes the work", self.path)
+
+    def close(self, save: bool = True) -> None:
+        super().close(save)
         self.keys.close()

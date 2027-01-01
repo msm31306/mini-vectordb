@@ -155,6 +155,9 @@ class WAL:
     def write(self, payloads: list[bytes]) -> int:
         """Append records (one write() call) without waiting for the disk.
         Returns the file offset where these records end."""
+        for p in payloads:
+            if len(p) > MAX_RECORD:  # scan() would cut the log here after a crash
+                raise ValueError(f"a record of {len(p)} bytes is over the limit of {MAX_RECORD}")
         buf = b"".join(HEADER.pack(len(p), zlib.crc32(p)) + p for p in payloads)
         with self._cond:
             if self._closed:
