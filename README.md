@@ -45,19 +45,22 @@ So I wrote an attack, then a fix, then ran the attack again.
 
 **The fix.** Each record version has its own AES-256 key. The keys live in a separate folder, in a tree where each page is encrypted by the page above it, so destroying any key means changing 4 small pages and overwriting one 512-byte root. The graph file has a key of its own that changes on every delete. In memory the vector is wiped and the graph is repaired. The idea of destroying keys is not new. The work here is one database that covers the log, snapshots, backups and graph links together, with an attack anyone can run against it. [docs/DELETION.md](docs/DELETION.md) has the design, the file formats, the limits and the earlier work.
 
-**What it costs** (100,000 vectors, 128 dimensions, Linux VM with 4 cores, sync on every write, [raw](bench/results/erasure.json)):
+**What it costs** (100,000 vectors, 128 dimensions, sync on every write; raw: [M3](bench/results/erasure_m3.json), [Linux](bench/results/erasure.json)):
 
-| | Plain | Erasable |
-|---|---:|---:|
-| Bulk insert | 3,425/s | 3,355/s |
-| Search, median | 0.13 ms | 0.13 ms |
-| Insert one, median | 0.53 ms | 0.58 ms |
-| Replace one, median | 0.62 ms | 6.4 ms |
-| Delete one, median | 0.15 ms | 5.7 ms |
-| Delete one, p95 | 0.29 ms | 7.4 ms |
-| Delete 100 in one call, median | 0.40 ms | 40.8 ms |
-| Snapshot size | 68 MB | 67 MB + 4 MB of keys |
-| Start | 0.3 s | 1.0 s, or 25 s after a delete and then a crash |
+| | M3 Mac, plain | M3 Mac, erasable | Linux VM, plain | Linux VM, erasable |
+|---|---:|---:|---:|---:|
+| Bulk insert | 7,409/s | 6,652/s | 3,425/s | 3,355/s |
+| Search, median | 0.06 ms | 0.06 ms | 0.13 ms | 0.13 ms |
+| Insert one, median | 3.0 ms | 3.0 ms | 0.53 ms | 0.58 ms |
+| Replace one, median | 3.0 ms | 13.8 ms | 0.62 ms | 6.4 ms |
+| Delete one, median | 3.0 ms | 13.7 ms | 0.15 ms | 5.7 ms |
+| Delete one, p95 | 3.2 ms | 16.4 ms | 0.29 ms | 7.4 ms |
+| Delete 100 in one call, median | 2.9 ms | 35.0 ms | 0.40 ms | 40.8 ms |
+| Snapshot size | 68 MB | 67 MB + 4 MB of keys | 68 MB | 67 MB + 4 MB of keys |
+| Start | 0.2 s | 0.4 s | 0.3 s | 1.0 s |
+| Start after a delete and then a crash | | 13 s | | 25 s |
+
+Single writes are slower on the Mac because a real sync there costs about 3 ms.
 
 Recall does not suffer: after deleting 30% of 20,000 vectors, recall@10 was the same as in an index built fresh from the rest (1.00 at `ef=64`, 0.99 at `ef=16`, [raw](bench/results/erase_recall.json)).
 
