@@ -1,6 +1,6 @@
 # mini-vectordb
 
-**A vector database written from scratch. On SIFT1M at 0.99 recall@10, on one core of an Apple M3, its hand-written HNSW index runs 5,930 queries/s: 18% faster than FAISS (5,030) and 2x faster than hnswlib (2,930) on the same graph settings. Writes survive `kill -9`.**
+**A vector database written from scratch. On SIFT1M at 0.99 recall@10, on one core of an Apple M3, its hand-written HNSW index runs 5,930 queries/s: 18% faster than FAISS (5,030) and 2x faster than hnswlib (2,930) on the same graph settings. Writes survive `kill -9`, and a deleted record cannot be read again, not even from a backup.**
 
 Measured on an Apple M3 MacBook Air (fanless, 24 GB), one thread per library, M=16, efConstruction=200, 10,000 queries, median of 3 runs.
 
@@ -8,15 +8,82 @@ Measured on an Apple M3 MacBook Air (fanless, 24 GB), one thread per library, M=
 
 ## What it is
 
-- **HNSW index in C++17** (`src/cpp/hnsw.hpp`, ~670 lines with save/load), written from the paper. Includes the neighbor-selection heuristic, tombstone deletes, filtered search, checksummed binary save/load, and a reader-writer lock: many searches run in parallel, and an insert briefly blocks them while it links its node. Exposed to Python with pybind11; every call that does real work (search, add, save, load) releases the GIL.
+- **HNSW index in C++17** (`src/cpp/hnsw.hpp` and `hnsw_impl.hpp`, ~1,000 lines with save/load), written from the paper. Includes the neighbor-selection heuristic, deletes that remove the node and repair the graph, filtered search, checksummed binary save/load, and a reader-writer lock: many searches run in parallel, and an insert briefly blocks them while it links its node. Exposed to Python with pybind11; every call that does real work (search, add, save, load) releases the GIL.
 - **NEON (ARM) and AVX2 (x86) distance kernels** plus memory prefetching during graph walks. Together they doubled search speed.
 - **Durable storage:** a write-ahead log with CRC32 checksums and real group commit (concurrent writers share one fsync), atomic snapshots with their own CRC32, and crash recovery that drops a torn last record.
-- **Background compaction:** deletes are tombstones; once they pass 20% of the graph, the index is rebuilt in the background while reads and writes continue.
+- **Deletes that really delete:** every record is encrypted with its own key, and a delete destroys that key before it answers. Old copies of the data folder then hold noise. See [below](#deleting-for-real).
+- **Background compaction:** rebuilds the index from live vectors while reads and writes continue.
 - **Metadata filters** through an inverted index. Search switches between filtered graph search and brute force depending on how selective the filter is.
-- **REST API** (FastAPI): collections, upsert, search, delete, get, snapshot, compact.
-- **Tests:** 57 pytest tests, including a real `kill -9` crash test, group commit ordering, and corrupted snapshot files. A C++ stress test runs clean under ThreadSanitizer and AddressSanitizer/UBSan. CI on Linux (tests, sanitizers, Docker build and smoke test); the NEON path is tested locally on Apple Silicon.
+- **REST API** (FastAPI): collections, upsert, search, delete, get, list, snapshot, compact.
+- **Tests:** 95 pytest tests, including real `kill -9` crash tests, a delete stopped at every single disk write, group commit ordering, and corrupted snapshot files. A C++ stress test runs clean under ThreadSanitizer and AddressSanitizer/UBSan. CI on Linux (tests, sanitizers, Docker build and smoke test); the NEON path is tested locally on Apple Silicon.
 
 New to vector search? Read [docs/EXPLAINED.md](docs/EXPLAINED.md) (plain-language explanation plus interview questions).
+
+## Deleting for real
+
+Researchers showed in 2026 that vectors deleted from popular vector search tools can still be recovered ([Ghost Vectors](https://arxiv.org/abs/2606.18497)). I checked my own database and it had the same problem. A delete only marked the record. The name and the vector stayed in the snapshot, in the log and in every backup.
+
+So I wrote an attack, then a fix, then ran the attack again.
+
+![The demo page after deleting a patient](docs/img/demo.png)
+
+**The test.** 2,000 made-up patients are stored and a backup is taken. 100 of them are deleted through the normal API. The attacker gets the files, the backup and the current keys, and knows how records are phrased and which values are possible. This is how many of the 100 deleted patients they get right:
+
+| | Ordinary delete, using the vector | Ordinary delete, using graph links only | Delete that destroys the key |
+|---|---:|---:|---:|
+| Name or vector readable in the backup | 100 | | **0** |
+| Diagnosis guessed | 100 | 98 | **0** |
+| Medicine guessed | 100 | 96 | **0** |
+| City guessed | 99 | 48 | **0** |
+| First name guessed | 91 | 50 | **0** |
+| Last name guessed | 91 | 42 | **0** |
+| Age guessed | 94 | 1 | **0** |
+
+([Chart](attack/results.png)) The middle column uses no vector and no text at all, only the graph links: a record's neighbors give it away. With the fix the same attack still reads the patients who were not deleted, so the zeros are not a broken attack. ([raw results](attack/results.json))
+
+**The fix.** Each record version has its own AES-256 key. The keys live in a separate folder, in a tree where each page is encrypted by the page above it, so destroying any key means changing 4 small pages and overwriting one 512-byte root. The graph file has a key of its own that changes on every delete. In memory the vector is wiped and the graph is repaired. The idea of destroying keys is not new. The work here is one database that covers the log, snapshots, backups and graph links together, with an attack anyone can run against it. [docs/DELETION.md](docs/DELETION.md) has the design, the file formats, the limits and the earlier work.
+
+**What it costs** (100,000 vectors, 128 dimensions, Linux VM with 4 cores, sync on every write, [raw](bench/results/erasure.json)):
+
+| | Plain | Erasable |
+|---|---:|---:|
+| Bulk insert | 3,425/s | 3,355/s |
+| Search, median | 0.13 ms | 0.13 ms |
+| Insert one, median | 0.53 ms | 0.58 ms |
+| Replace one, median | 0.62 ms | 6.4 ms |
+| Delete one, median | 0.15 ms | 5.7 ms |
+| Delete one, p95 | 0.29 ms | 7.4 ms |
+| Delete 100 in one call, median | 0.40 ms | 40.8 ms |
+| Snapshot size | 68 MB | 67 MB + 4 MB of keys |
+| Start | 0.3 s | 1.0 s, or 25 s after a delete and then a crash |
+
+Recall does not suffer: after deleting 30% of 20,000 vectors, recall@10 was the same as in an index built fresh from the rest (1.00 at `ef=64`, 0.99 at `ef=16`, [raw](bench/results/erase_recall.json)).
+
+**Two other databases.** The same file scan on current releases with default settings, 10 of 10,000 records deleted. The cells say how many of the 10 were still readable in the data folder:
+
+| | Chroma 1.5.9: vectors | Chroma: names | Qdrant 1.21.0: vectors | Qdrant: names |
+|---|---:|---:|---:|---:|
+| right after the delete | 10 | 10 | 10 | 10 |
+| after a restart | 10 | 10 | 10 | 10 |
+| after its own cleanup (`chroma vacuum`, Qdrant's vacuum) | 10 | 0 | 10 (only in its log) | 10 (only in its log) |
+| after 40,000 more inserts | 10 | 0 | 0 | 0 |
+
+This is normal database behavior, not a bug, and both return no deleted record through their API. It matters if you promised someone that their data is gone. I tested one version of each, on one machine, and looked only at the data folder. ([Chroma](attack/results-chroma.json), [Qdrant](attack/results-qdrant.json), script: `attack/others.py`)
+
+**What it does not cover**
+
+- A copy of the **key folder** made before the delete still opens the record. Back up the data folder, never the key folder. If you lose the key folder, you lose the data.
+- SSDs and copy-on-write filesystems (APFS on a Mac, btrfs, ZFS) may keep the old root key in a spare block for a while. Reading it needs raw access to the disk. Use full-disk encryption.
+- Python can hold fragments of old requests in memory until the process restarts.
+- The file the record came from, and any log that printed it, are outside the database.
+
+Try it yourself:
+
+```bash
+pip install -r attack/requirements.txt
+uvicorn demo.app:app --port 8300        # the page above, http://127.0.0.1:8300
+python -m attack.run                    # the table above, with 12 victims
+```
 
 ## Results
 
@@ -122,8 +189,13 @@ MVDB_DATA=./data uvicorn minivectordb.server:app --port 8000
 or with Docker:
 
 ```bash
-docker build -t mini-vectordb . && docker run -p 8000:8000 -v mvdb:/data mini-vectordb
+docker build -t mini-vectordb .
+docker run -p 8000:8000 -v mvdb:/data -v mvdb-keys:/keys mini-vectordb
 ```
+
+Keys go to `./data-keys` next to the data, or to the folder in `MVDB_KEYS`. In Docker they need their own volume at `/keys`, and the server refuses to create a collection without it. **Back up the data folder, never the key folder.**
+
+Collections from before this version keep working in the old plain format. To convert one, stop the server and run `python -m minivectordb.migrate ./data docs`. For a new plain collection, pass `"erasable": false`.
 
 ```bash
 curl -X POST localhost:8000/collections -H 'content-type: application/json' \
@@ -135,7 +207,7 @@ curl -X POST localhost:8000/collections/docs/search -H 'content-type: applicatio
   -d '{"vector": [0.9, 0.1, 0], "k": 5, "ef": 64, "filter": {"lang": {"$in": ["en", "de"]}}}'
 ```
 
-Endpoints: `POST /collections`, `GET /collections[/{name}]`, `DELETE /collections/{name}`, `POST /collections/{name}/upsert | search | delete | snapshot | compact`, `GET /collections/{name}/items/{id}`, `GET /health`. Interactive docs at `/docs`.
+Endpoints: `POST /collections`, `GET /collections[/{name}]`, `DELETE /collections/{name}`, `POST /collections/{name}/upsert | search | delete | snapshot | compact`, `GET /collections/{name}/items[/{id}]`, `GET /health`. An item can also carry a `document` (text that is stored with the vector and deleted with it). Interactive docs at `/docs`.
 
 As a library:
 
@@ -156,12 +228,15 @@ python bench/run_ann.py glove-100-angular
 python bench/run_filtered.py
 python bench/run_system.py
 python bench/run_group_commit.py
+python bench/run_erasure.py
+python bench/run_erase_recall.py
 python bench/plot.py
 ```
 
 ## Design notes and limits
 
-- **Deletes are tombstones.** Deleted nodes keep routing the graph and are skipped in results. Compaction rebuilds from live vectors, automatically once tombstones pass 20% (or on `POST /compact`). The rebuild runs in the background; writes made during it are replayed onto the new graph before the swap.
+- **Deletes remove the node.** Its neighbors are linked to each other and its memory is wiped. Plain collections still use tombstones, and compaction removes them once they pass 20% (or on `POST /compact`). Compaction runs in the background; writes made during it are replayed onto the new graph before the swap.
+- **After a delete and then a crash the graph is rebuilt** on start, because the saved one was made unreadable on purpose. That took 25 s for 100,000 vectors. A clean shutdown avoids it.
 - **Writes are ordered** per collection (one WAL), but their fsyncs are shared by group commit. Searches run in parallel. Graph build is single-threaded.
 - **Snapshots block writes** of that collection while they are written (seconds at 1M vectors). Searches, including filtered ones, continue.
 - **Corruption is detected, not repaired.** WAL records and snapshot files carry CRC32 checksums. A bad WAL tail is cut off; a bad snapshot stops startup with a clear error instead of loading garbage.
@@ -177,10 +252,16 @@ src/cpp/distance.hpp    scalar, NEON and AVX2 distance kernels
 src/cpp/bindings.cpp    pybind11 bindings
 minivectordb/wal.py     write-ahead log
 minivectordb/collection.py  collection: WAL + snapshots + metadata + filters
+minivectordb/sealed.py  erasable collections: encryption, deletes, snapshots
+minivectordb/keytree.py the key store
+minivectordb/migrate.py convert a plain collection
 minivectordb/server.py  FastAPI server
+attack/                 recover deleted records from files, backups and links
+demo/                   the before/after page
 bench/                  benchmark scripts, results, charts
 tests/                  pytest suite + C++ sanitizer stress test
 docs/PLAN.md            plan and the senior review that shaped it
+docs/DELETION.md        how deletion works, limits, earlier work
 docs/EXPLAINED.md       plain-language explainer + interview questions
 ```
 

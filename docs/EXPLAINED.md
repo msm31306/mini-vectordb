@@ -30,9 +30,19 @@ A pure greedy walk gets stuck in local dead ends, so we keep a list of the best 
 | `efConstruction` (200) | candidate list size while building | more = better graph, slower build |
 | `efSearch` (`ef`) | candidate list size while searching | more = better recall, slower queries; tune per request |
 
-## Deletes: tombstones
+## Deletes: tombstones, and why they are not enough
 
-Removing a node from the graph would cut paths that other searches rely on. So a delete only marks the node as dead (a tombstone). Searches still walk through it but never return it. The cost: dead nodes still take memory and search time. Compaction rebuilds the graph from live vectors only. It starts by itself once tombstones are over 20% of the graph, and runs in the background: it copies the live vectors, builds a new graph while the old one keeps serving reads and writes, replays the writes that happened meanwhile, then swaps. Real systems (Lucene, Milvus, Qdrant) do the same thing under different names.
+The usual way to delete from HNSW is a tombstone. Removing a node would cut paths that other searches rely on, so the node is only marked as dead. Searches still walk through it but never return it. Later a compaction rebuilds the graph from live vectors only, in the background: it copies the live vectors, builds a new graph while the old one keeps serving, replays the writes that happened meanwhile, then swaps.
+
+That makes a record disappear from search results. It does not make the data disappear. I checked my own database after a delete and found the vector and the name still in the snapshot file, in the log, in every backup, and even in free disk blocks after a compaction. And a vector is not anonymous: if you have the embedding model, you can guess sentences until one lands on the same spot.
+
+**The fix: encrypt, then lose the key.** Every record has its own key. All copies on disk are encrypted with it. Deleting means destroying that one key, and then every copy is noise, also the backup on a drive in another building.
+
+**Destroying a key is harder than it sounds.** A key file also has old copies on disk. So the keys form a tree: each page of keys is encrypted with a key from the page above it, and only the top key is stored in the open, in a tiny file that is overwritten in place. Destroying any key means rewriting 4 small pages and replacing that one top key.
+
+**Links leak too.** Even without the vector, the graph says who its neighbors were. If all neighbors are diabetes patients, the deleted one probably was too. So the graph file has its own key, replaced on every delete, and in memory the node is really taken out. Its neighbors get new links, chosen from the neighbors of the deleted node, so that searches still find their way.
+
+The price: a delete takes milliseconds instead of a fraction of one, and after a crash right after a delete the graph has to be rebuilt. The full design and its limits are in [DELETION.md](DELETION.md).
 
 ## Filters: when to leave the graph
 
@@ -74,7 +84,7 @@ A Python loop does maybe 10-50 million simple operations per second; one HNSW qu
 1. **Why not just brute force?** Linear in data size. Fine under ~100k vectors or with a GPU; at millions it is too slow per query. Also exact search is the ground truth for measuring recall.
 2. **What does `ef` trade off?** Recall vs latency, per query, with no rebuild. `M` and `efConstruction` are fixed at build time.
 3. **HNSW vs IVF (FAISS IndexIVF)?** IVF clusters vectors with k-means and searches only the nearest clusters. Less memory, faster build, easier to compress with product quantization, but usually lower recall at the same speed. HNSW is faster and more accurate but memory-heavy (the graph adds ~150 bytes per vector here, on top of 512 bytes for a 128-dim vector).
-4. **How do deletes work in HNSW?** Tombstones plus periodic rebuild. Explain why physically removing nodes damages the graph.
+4. **How do deletes work in HNSW?** Usually tombstones plus periodic rebuild. Here the node is taken out and its neighbors are linked to each other. Explain why removing it without that repair damages the graph.
 5. **Filtered search: what goes wrong and how do you fix it?** Post-filtering returns too few results; in-graph filtering gets slow for selective filters; switch to brute force over the matches below a threshold.
 6. **What happens if the server crashes mid-write?** Walk through WAL, checksum, torn tail, replay, snapshot pointer swap.
 7. **How do you make many small durable writes fast?** Group commit: one fsync covers every writer waiting at that moment. Explain why the apply order must match the log order.
@@ -82,3 +92,10 @@ A Python loop does maybe 10-50 million simple operations per second; one HNSW qu
 9. **How would you scale this to 1 billion vectors?** Shard by id across machines and merge top-k from each shard; compress vectors with product quantization (8-32x less memory); keep the graph in RAM and full vectors on SSD (DiskANN); replicate each shard with Raft for availability.
 10. **Why release the GIL?** Without it, only one Python thread runs at a time, so concurrent API requests would search one after another.
 11. **How did you make the benchmark fair?** Same algorithm and parameters, one thread each, same queries and ground truth, interleaved runs so thermal throttling hits everyone equally, median of 3 runs. And say where it does not generalize: the lead over FAISS and hnswlib is on Apple Silicon; on x86 they are close.
+12. **Is a deleted vector really gone in a normal vector database?** Not at once. It stays in files until a compaction, and in backups after that. Researchers showed it ("Ghost Vectors", 2026). I reproduced it in my own database, and then built a fix.
+13. **Why not overwrite the record on disk?** You would have to find every copy: log, snapshots, backups, blocks the filesystem moved. Destroying one key reaches all of them at once.
+14. **Where is the weak point of destroying keys?** The key store. If it was copied before the delete, the record can be read. So it lives in its own folder that is never backed up, and losing it loses the data.
+15. **Why a tree of keys and not a list?** A list would have to be rewritten and erased completely on every delete. With a tree only 4 pages change, and only the 512-byte root has to be erased in place.
+16. **What happens if the power fails in the middle of a delete?** The log record is on disk before the key is touched. On restart the log says which keys must go, and they are destroyed before the server answers anything.
+17. **Why encrypt the graph links?** In my test, links alone gave away the diagnosis of 98 of 100 deleted patients.
+18. **Does this make the app GDPR compliant?** No software can claim that alone. It covers the database. The original files, the application's logs and a model that read the text need their own answer.
