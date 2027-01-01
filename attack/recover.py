@@ -128,13 +128,16 @@ def from_links(found: Found, id_: int) -> np.ndarray | None:
     return v / np.linalg.norm(v)
 
 
-def guess_person(vec: np.ndarray, embed, rounds: int = 2) -> dict:
+def guess_person(vec: np.ndarray, embed, rounds: int = 2, known: dict | None = None) -> dict:
     """Turn a vector back into facts: try every value of every field and keep
-    whichever moves the sentence closest to the vector."""
+    whichever moves the sentence closest to the vector. `known` fields are fixed."""
+    known = known or {}
     vec = vec / np.linalg.norm(vec)
-    best = {k: v[0] for k, v in FIELDS.items()}
+    best = {k: v[0] for k, v in FIELDS.items()} | known
     for _ in range(rounds):
         for name, options in FIELDS.items():
+            if name in known:
+                continue
             trial = [{**best, name: o} for o in options]
             best = trial[int((embed([sentence(t) for t in trial]) @ vec).argmax())]
     return best

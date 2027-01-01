@@ -383,3 +383,50 @@ def test_replaced_vector_is_purged_and_graph_round_trips():
     assert len(idx) == 0 and idx.slots_used() == 0
     idx.add(X[0], 1)
     assert idx.search(X[0], 1)[0][0] == 1
+
+
+# ------------------------------------------------------------------ migration and API
+def test_migrate_plain_collection(tmp_path):
+    from minivectordb.migrate import migrate
+
+    root = str(tmp_path / "db")
+    db = Database(root)
+    X = vecs(50)
+    c = db.create("old", D, "cosine", erasable=False)
+    c.upsert(list(range(50)), X, [{"name": NAME}] * 50)
+    c.delete([3])
+    want = [h["id"] for h in c.search(X[0], k=5)]
+    db.close()
+    assert NAME.encode() in blobs(root)
+    assert migrate(root, "old") == 49
+    assert NAME.encode() not in blobs(tmp_path)
+    db = Database(root)
+    c = db.collections["old"]
+    assert isinstance(c, SealedCollection) and len(c) == 49 and c.get(7)["metadata"] == {"name": NAME}
+    assert [h["id"] for h in c.search(X[0], k=5)] == want
+    db.close()
+    with pytest.raises(SystemExit):
+        migrate(root, "old")
+
+
+def test_api(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("MVDB_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("MVDB_KEYS", str(tmp_path / "k"))
+    from minivectordb.server import app
+
+    with TestClient(app) as h:
+        assert h.post("/collections", json={"name": "a", "dim": 2}).json()["format"] == "sealed"
+        h.post("/collections", json={"name": "p", "dim": 2, "erasable": False})
+        item = {"id": 1, "vector": [1, 0], "document": "hello"}
+        assert h.post("/collections/p/upsert", json={"items": [item]}).status_code == 422
+        items = [{**item, "id": i} for i in (-5, 1, 9)]
+        assert h.post("/collections/a/upsert", json={"items": items}).status_code == 200
+        assert h.get("/collections/a/items/1").json()["document"] == "hello"
+        page = h.get("/collections/a/items", params={"limit": 2}).json()["items"]
+        assert [i["id"] for i in page] == [-5, 1]
+        assert [i["id"] for i in h.get("/collections/a/items", params={"after": 1}).json()["items"]] == [9]
+        assert h.post("/collections/a/delete", json={"ids": [1, 2]}).json() == {"deleted": 1}
+        assert h.delete("/collections/a").status_code == 200
+    assert not (tmp_path / "k" / "a").exists()

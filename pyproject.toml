@@ -19,3 +19,4 @@ packages = ["minivectordb"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # the attack tool is not part of the package
