@@ -1,0 +1,70 @@
+{
+  "database": "chroma",
+  "version": "1.5.9",
+  "settings": "defaults",
+  "platform": "Linux x86_64",
+  "records": 10000,
+  "deleted": 10,
+  "stages": [
+    {
+      "stage": "before delete",
+      "vectors": 10,
+      "names": 10,
+      "files": [
+        "chroma.sqlite3",
+        "data_level0.bin"
+      ]
+    },
+    {
+      "stage": "after delete",
+      "vectors": 10,
+      "names": 10,
+      "files": [
+        "chroma.sqlite3",
+        "data_level0.bin"
+      ]
+    },
+    {
+      "stage": "after 3,000 more inserts",
+      "vectors": 10,
+      "names": 10,
+      "files": [
+        "chroma.sqlite3",
+        "data_level0.bin"
+      ]
+    },
+    {
+      "stage": "after restart",
+      "vectors": 10,
+      "names": 10,
+      "files": [
+        "chroma.sqlite3",
+        "data_level0.bin"
+      ]
+    },
+    {
+      "stage": "after `chroma vacuum`",
+      "vectors": 10,
+      "names": 0,
+      "files": [
+        "data_level0.bin"
+      ]
+    },
+    {
+      "stage": "after deleting 30% more, 40,000 inserts",
+      "vectors": 10,
+      "names": 0,
+      "files": [
+        "data_level0.bin"
+      ]
+    },
+    {
+      "stage": "after `chroma vacuum` again",
+      "vectors": 10,
+      "names": 0,
+      "files": [
+        "data_level0.bin"
+      ]
+    }
+  ]
+}
