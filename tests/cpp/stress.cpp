@@ -21,6 +21,7 @@ int main() {
         for (int i = 500; i < n; ++i) {
             idx.add(&X[size_t(i) * d], i);
             if (i % 7 == 0) idx.remove(i - 300);
+            if (i % 11 == 0) idx.erase({i - 400, i - 399, i - 5});
         }
     });
     std::vector<std::thread> readers;

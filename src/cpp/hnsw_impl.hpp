@@ -45,8 +45,8 @@ struct Writer {
     }
     template <class T>
     void put(const T& x) { raw(&x, sizeof(T)); }
-    template <class T>
-    void put_vec(const std::vector<T>& v) {
+    template <class T, class A>
+    void put_vec(const std::vector<T, A>& v) {
         uint64_t n = v.size();
         put(n);
         if (n) raw(v.data(), n * sizeof(T));
@@ -74,8 +74,8 @@ struct Reader {
     }
     template <class T>
     void get(T& x) { raw(&x, sizeof(T)); }
-    template <class T>
-    void get_vec(std::vector<T>& v) {
+    template <class T, class A>
+    void get_vec(std::vector<T, A>& v) {
         uint64_t n;
         get(n);
         if (n > remaining / sizeof(T)) throw std::runtime_error("index file corrupted (bad length)");
@@ -159,25 +159,241 @@ inline std::unique_ptr<HNSWIndex> HNSWIndex::load(const std::string& path) {
         if (stored != expect) throw bad("checksum mismatch");
     }
 
-    // Structural checks, so a file that passes the checksum but was written by
-    // buggy code still cannot make search read out of bounds.
-    if (n == 0 ? max_level != -1 : (entry >= n || max_level < 0 || idx.levels_[entry] != max_level))
-        throw bad("entry point");
-    for (uint32_t i = 0; i < n; ++i) {
-        int32_t lv = idx.levels_[i];
-        if (lv < 0 || lv > max_level) throw bad("node level");
-        if (idx.upper_[i].size() != size_t(lv) * size_t(M + 1)) throw bad("upper links size");
-        for (int l = 0; l <= lv; ++l) {
-            const uint32_t* ln = idx.links(i, l);
-            if (ln[0] > uint32_t(idx.max_links(l))) throw bad("link count");
-            for (uint32_t j = 1; j <= ln[0]; ++j)
-                if (ln[j] >= n || idx.levels_[ln[j]] < l) throw bad("link target");
-        }
-    }
+    idx.check_structure();
     for (uint32_t i = 0; i < n; ++i)
         if (!idx.deleted_[i]) idx.id_map_[idx.ext_ids_[i]] = i;
     // Re-seed the level generator so new inserts after a reload don't repeat
     // the same level sequence as the first inserts.
+    idx.rng_.seed(0x9E3779B97F4A7C15ULL ^ n);
+    return holder;
+}
+
+// Checks that a file which passes its checksum, but was written by buggy code,
+// still cannot make search read out of bounds.
+inline void HNSWIndex::check_structure() const {
+    auto bad = [](const char* what) {
+        return std::runtime_error(std::string("index file corrupted: ") + what);
+    };
+    size_t n = ext_ids_.size();
+    if (n == 0 ? max_level_ != -1
+               : (entry_ >= n || max_level_ < 0 || levels_[entry_] != max_level_))
+        throw bad("entry point");
+    for (uint32_t i = 0; i < n; ++i) {
+        int32_t lv = levels_[i];
+        if (lv < 0 || lv > max_level_) throw bad("node level");
+        if (upper_[i].size() != size_t(lv) * size_t(M_ + 1)) throw bad("upper links size");
+        for (int l = 0; l <= lv; ++l) {
+            const uint32_t* ln = links(i, l);
+            if (ln[0] > uint32_t(max_links(l))) throw bad("link count");
+            for (uint32_t j = 1; j <= ln[0]; ++j)
+                if (ln[j] >= n || levels_[ln[j]] < l) throw bad("link target");
+        }
+    }
+}
+
+// Physical delete.
+//
+// Links are one-directional, so finding who points at a node means scanning
+// every link list. We scan once for the whole batch, without blocking searches
+// (writer_mu_ keeps other writers out). A node that pointed at a dead node is
+// offered the dead node's own neighbors as replacements, chosen with the same
+// heuristic as an insert. Only the final patching blocks searches.
+inline size_t HNSWIndex::erase(const std::vector<int64_t>& exts) {
+    std::lock_guard wl(writer_mu_);
+    const size_t n = ext_ids_.size();
+    std::vector<uint8_t> dead(n, 0);
+    std::vector<uint32_t> victims;
+    for (int64_t e : exts) {
+        auto it = id_map_.find(e);
+        if (it != id_map_.end() && !dead[it->second]) {
+            dead[it->second] = 1;
+            victims.push_back(it->second);
+        }
+    }
+    const size_t found = victims.size();
+    for (uint32_t i = 0; i < n; ++i)
+        if (deleted_[i] == kTombstone) {
+            dead[i] = 1;
+            victims.push_back(i);
+        }
+    if (victims.empty()) return 0;
+
+    struct Patch {
+        uint32_t node;
+        int level;
+        std::vector<uint32_t> links;
+    };
+    std::vector<Patch> patches;
+    // Live nodes a victim pointed at. If the victim was their only way in, they
+    // would become unreachable, so we count who still points at them (level 0).
+    std::unordered_map<uint32_t, uint32_t> in_links;
+    for (uint32_t v : victims) {
+        const uint32_t* ln = links(v, 0);
+        for (uint32_t j = 1; j <= ln[0]; ++j)
+            if (!dead[ln[j]]) in_links.emplace(ln[j], 0);
+    }
+
+    for (uint32_t p = 0; p < n; ++p) {
+        if (dead[p]) continue;
+        for (int l = 0; l <= levels_[p]; ++l) {
+            const uint32_t* ln = links(p, l);
+            bool hit = false;
+            for (uint32_t j = 1; j <= ln[0]; ++j) hit |= dead[ln[j]] != 0;
+            if (!hit) {
+                if (l == 0)
+                    for (uint32_t j = 1; j <= ln[0]; ++j) {
+                        auto it = in_links.find(ln[j]);
+                        if (it != in_links.end()) ++it->second;
+                    }
+                continue;
+            }
+            // Walk through dead neighbors (and dead neighbors of those) to the
+            // live nodes behind them.
+            std::vector<uint32_t> seen{p}, stack, pool_ids;
+            auto offer = [&](uint32_t x) {
+                if (std::find(seen.begin(), seen.end(), x) != seen.end()) return;
+                seen.push_back(x);
+                (dead[x] ? stack : pool_ids).push_back(x);
+            };
+            for (uint32_t j = 1; j <= ln[0]; ++j) offer(ln[j]);
+            while (!stack.empty() && pool_ids.size() < 256) {
+                uint32_t d = stack.back();
+                stack.pop_back();
+                const uint32_t* dl = links(d, l);
+                for (uint32_t j = 1; j <= dl[0]; ++j) offer(dl[j]);
+            }
+            std::vector<Pair> pool;
+            pool.reserve(pool_ids.size());
+            for (uint32_t x : pool_ids) pool.emplace_back(dist(vec(p), vec(x)), x);
+            auto kept = select_neighbors(std::move(pool), max_links(l));
+            if (l == 0)
+                for (uint32_t x : kept) {
+                    auto it = in_links.find(x);
+                    if (it != in_links.end()) ++it->second;
+                }
+            patches.push_back({p, l, std::move(kept)});
+        }
+    }
+
+    std::unique_lock lk(mu_);
+    for (const auto& pt : patches) {
+        uint32_t* ln = links(pt.node, pt.level);
+        size_t cap = size_t(max_links(pt.level)) + 1;
+        secure_wipe(ln, cap * sizeof(uint32_t));
+        ln[0] = uint32_t(pt.links.size());
+        std::copy(pt.links.begin(), pt.links.end(), ln + 1);
+    }
+    for (uint32_t v : victims) {
+        if (!deleted_[v]) id_map_.erase(ext_ids_[v]);
+        secure_wipe(data_.data() + size_t(v) * dim_, size_t(dim_) * sizeof(float));
+        secure_wipe(links(v, 0), size_t(M0_ + 1) * sizeof(uint32_t));
+        WipedVec<uint32_t>().swap(upper_[v]);
+        ext_ids_[v] = 0;
+        levels_[v] = 0;
+        deleted_[v] = kErased;
+    }
+    // Give stranded nodes a way back in: a link from one of their own neighbors.
+    for (const auto& [q, count] : in_links) {
+        if (count) continue;
+        const uint32_t* ql = links(q, 0);
+        for (uint32_t j = 1; j <= ql[0]; ++j) {
+            uint32_t* nl = links(ql[j], 0);
+            if (nl[0] < uint32_t(M0_)) {
+                nl[++nl[0]] = q;
+                break;
+            }
+            if (j == ql[0]) nl[nl[0]] = q;  // all full: replace a link of the last one
+        }
+    }
+    if (id_map_.empty()) {
+        data_.clear();
+        ext_ids_.clear();
+        levels_.clear();
+        deleted_.clear();
+        l0_.clear();
+        upper_.clear();
+        max_level_ = -1;
+        entry_ = 0;
+    } else if (dead[entry_]) {
+        max_level_ = -1;
+        for (uint32_t i = 0; i < n; ++i)
+            if (!deleted_[i] && levels_[i] > max_level_) {
+                max_level_ = levels_[i];
+                entry_ = i;
+            }
+    }
+    return found;
+}
+
+inline std::string HNSWIndex::graph_bytes() const {
+    std::shared_lock lk(mu_);
+    for (uint8_t d : deleted_)
+        if (d == kTombstone)
+            throw std::runtime_error("graph_bytes() needs an index without tombstones; call erase first");
+    std::vector<uint32_t> renum(ext_ids_.size(), 0);
+    uint32_t live = 0;
+    for (uint32_t i = 0; i < ext_ids_.size(); ++i)
+        if (!deleted_[i]) renum[i] = live++;
+    std::string out;
+    auto put = [&](uint32_t x) { out.append(reinterpret_cast<const char*>(&x), 4); };
+    out.reserve(size_t(live) * (M0_ + 3) * 4 + 16);
+    put(live);
+    put(uint32_t(max_level_));
+    put(live ? renum[entry_] : 0);
+    for (uint32_t i = 0; i < ext_ids_.size(); ++i) {
+        if (deleted_[i]) continue;
+        put(uint32_t(levels_[i]));
+        for (int l = 0; l <= levels_[i]; ++l) {
+            const uint32_t* ln = links(i, l);
+            put(ln[0]);
+            for (uint32_t j = 1; j <= ln[0]; ++j) put(renum[ln[j]]);
+        }
+    }
+    return out;
+}
+
+inline std::unique_ptr<HNSWIndex> HNSWIndex::from_graph(const std::string& g, const float* vecs,
+                                                        const int64_t* ids, size_t n, int dim,
+                                                        Metric metric, int M, int efc) {
+    auto bad = [](const char* what) {
+        return std::runtime_error(std::string("graph corrupted: ") + what);
+    };
+    size_t off = 0;
+    auto get = [&]() {
+        uint32_t x;
+        if (off + 4 > g.size()) throw bad("too short");
+        std::memcpy(&x, g.data() + off, 4);
+        off += 4;
+        return x;
+    };
+    if (get() != n) throw bad("record count");
+    auto holder = std::make_unique<HNSWIndex>(dim, metric, M, efc);
+    HNSWIndex& idx = *holder;
+    idx.max_level_ = int32_t(get());
+    idx.entry_ = get();
+    idx.data_.assign(vecs, vecs + n * size_t(dim));
+    idx.ext_ids_.assign(ids, ids + n);
+    idx.deleted_.assign(n, 0);
+    idx.levels_.resize(n);
+    idx.l0_.assign(n * size_t(idx.M0_ + 1), 0);
+    idx.upper_.resize(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t lv = get();
+        if (lv > 64) throw bad("node level");
+        idx.levels_[i] = int32_t(lv);
+        idx.upper_[i].assign(size_t(lv) * (M + 1), 0);
+        for (int l = 0; l <= int(lv); ++l) {
+            uint32_t cnt = get();
+            if (cnt > uint32_t(idx.max_links(l))) throw bad("link count");
+            uint32_t* ln = idx.links(i, l);
+            ln[0] = cnt;
+            for (uint32_t j = 1; j <= cnt; ++j) ln[j] = get();
+        }
+    }
+    if (off != g.size()) throw bad("trailing bytes");
+    idx.check_structure();
+    for (uint32_t i = 0; i < n; ++i)
+        if (!idx.id_map_.emplace(ids[i], i).second) throw bad("duplicate id");
     idx.rng_.seed(0x9E3779B97F4A7C15ULL ^ n);
     return holder;
 }
